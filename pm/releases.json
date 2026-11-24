@@ -16,7 +16,7 @@
           "./sonotwin-ctl start -o /tmp/sonotwin-gate-0.1.0.wav -d 30 --transcribe",
           "./sonotwin-ctl status"
         ],
-        "runs_on": "local workstation, with the Tailscale VM reachable for the smoke"
+        "runs_on": "local workstation, with the remote transcription host reachable for the smoke"
       }
     }
   ]
