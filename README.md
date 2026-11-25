@@ -60,7 +60,7 @@ While the app is running, use `sonotwin-ctl` from the project root:
 ./sonotwin-ctl start --output ~/Desktop/recording.wav
 
 # Start with options
-./sonotwin-ctl start --system-only --duration 60 --output meeting.wav
+./sonotwin-ctl start --system-only --duration 60 --output meeting.wav  # duration applies to this recording only
 ./sonotwin-ctl start --mic-only --output voice.wav
 ./sonotwin-ctl start --transcribe --language auto --output meeting.wav
 

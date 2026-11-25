@@ -89,6 +89,14 @@ actor TranscriptionRuntime {
             throw RuntimeError.noSources
         }
 
+        // A new session never reports the previous session's outputs, even when it fails to start.
+        bundleURL = nil
+        transcriptURL = nil
+        jsonlURL = nil
+        lastCompletedSequence = nil
+        backlog = 0
+        lagMilliseconds = 0
+
         try await ensureServer(settings: settings)
         guard let supervisor else {
             throw RuntimeError.serverUnavailable

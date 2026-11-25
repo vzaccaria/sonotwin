@@ -301,6 +301,7 @@ final class RecordingState {
         microphoneLevel = 0
         systemAudioPeak = 0
         microphonePeak = 0
+        duration = nil
 
         if sessionTranscriptionActive, let transcriptionRuntime {
             sessionTranscriptionActive = false

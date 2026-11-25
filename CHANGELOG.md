@@ -29,3 +29,7 @@
   Whisper server is stopped.
 - The spoken language is kept instead of being translated to English.
 - Permission status refreshes after granting access in System Settings.
+- A `--duration` limit applies only to the recording it was given for; later
+  recordings without one no longer stop after the same time.
+- When live transcription fails to start, status no longer reports the
+  previous session's transcript as the current one.

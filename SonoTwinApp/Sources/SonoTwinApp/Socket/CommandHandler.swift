@@ -102,9 +102,8 @@ struct CommandHandler {
         if let microphone = command.microphone {
             recordingState.recordMicrophone = microphone
         }
-        if let duration = command.duration {
-            recordingState.duration = TimeInterval(duration)
-        }
+        // A duration applies to this recording only; omitting it records until stopped.
+        recordingState.duration = command.duration.map(TimeInterval.init)
         if let transcription = command.transcription {
             recordingState.transcriptionEnabled = transcription
         }

@@ -63,6 +63,26 @@ struct CommandHandlerTests {
     }
 
     @Test @MainActor
+    func startWithoutDurationRecordsUntilStoppedAfterATimedRecording() async throws {
+        let defaults = temporaryDefaults()
+        defer { defaults.removePersistentDomain(forName: defaultsSuiteName(defaults)) }
+        let output = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CommandHandlerDurationTests-\(UUID().uuidString).wav")
+        let engine = RecordingEngineStub()
+        let state = RecordingState(userDefaults: defaults)
+        state.transcriptionEnabled = false
+        state.setRecordingEngine(engine)
+        let handler = CommandHandler(recordingState: state)
+
+        _ = await handler.handle(Data(#"{"action":"start","duration":180,"output":"\#(output.path)"}"#.utf8))
+        _ = await handler.handle(Data(#"{"action":"stop"}"#.utf8))
+        _ = await handler.handle(Data(#"{"action":"start","output":"\#(output.path)"}"#.utf8))
+        _ = await handler.handle(Data(#"{"action":"stop"}"#.utf8))
+
+        #expect(await engine.durations() == [180, nil])
+    }
+
+    @Test @MainActor
     func stopPublishesFinalizedRecordingWhileTranscriptKeepsDraining() async throws {
         let defaults = temporaryDefaults()
         defer { defaults.removePersistentDomain(forName: defaultsSuiteName(defaults)) }
@@ -202,6 +222,7 @@ private actor RecordingEngineStub: RecordingEngineProtocol {
 
     private var startCount = 0
     private var stopCount = 0
+    private var startDurations: [TimeInterval?] = []
 
     func startRecording(
         to outputURL: URL,
@@ -212,6 +233,7 @@ private actor RecordingEngineStub: RecordingEngineProtocol {
         transcriptionPipelines: SourceTranscriptionPipelines?
     ) async throws -> String? {
         startCount += 1
+        startDurations.append(duration)
         return nil
     }
 
@@ -221,6 +243,10 @@ private actor RecordingEngineStub: RecordingEngineProtocol {
 
     func counts() -> Counts {
         Counts(starts: startCount, stops: stopCount)
+    }
+
+    func durations() -> [TimeInterval?] {
+        startDurations
     }
 }
 

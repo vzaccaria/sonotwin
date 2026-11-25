@@ -202,6 +202,51 @@ struct TranscriptionRuntimeTests {
     }
 
     @Test
+    func failedStartDoesNotReportThePreviousSessionOutputs() async throws {
+        guard FileManager.default.isExecutableFile(atPath: "/usr/bin/python3") else { return }
+        let fixture = try FakeWhisperFixture()
+        defer { fixture.remove() }
+        let runtime = TranscriptionRuntime()
+        let settings = TranscriptionRuntime.Settings(
+            executableURL: fixture.executableURL,
+            modelURL: fixture.modelURL,
+            requestedLanguage: "auto"
+        )
+
+        let pipelines = try await runtime.startSession(
+            recordingURL: fixture.root.appendingPathComponent("previous.wav"),
+            sources: [.microphone],
+            settings: settings
+        )
+        #expect(pipelines.append(stereoPCM(seconds: 1), source: .microphone, firstSampleMilliseconds: 0))
+        try await pipelines.finish()
+        await runtime.beginFinishingSession()
+        await runtime.finishSession()
+        #expect((await runtime.snapshot()).jsonlURL != nil)
+
+        do {
+            _ = try await runtime.startSession(
+                recordingURL: fixture.root.appendingPathComponent("next.wav"),
+                sources: [.microphone],
+                settings: .init(
+                    executableURL: URL(fileURLWithPath: "/missing/whisper-server"),
+                    modelURL: fixture.modelURL,
+                    requestedLanguage: "auto"
+                )
+            )
+            Issue.record("a missing server must fail the new session")
+        } catch {}
+
+        let snapshot = await runtime.snapshot()
+        #expect(snapshot.state == .failed)
+        #expect(snapshot.bundleURL == nil)
+        #expect(snapshot.transcriptURL == nil)
+        #expect(snapshot.jsonlURL == nil)
+        #expect(snapshot.lastCompletedSequence == nil)
+        await runtime.shutdown()
+    }
+
+    @Test
     func checksConfiguredRealServerHealth() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let executablePath = environment["WHISPER_SERVER_PATH"],
