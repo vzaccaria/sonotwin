@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.0 — 2026-12-09
+
 ### Added
 
 - Menu bar app that records system audio, microphone, or both to a WAV file,
