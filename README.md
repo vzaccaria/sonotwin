@@ -46,10 +46,17 @@ SONOTWIN_SIGNING_IDENTITY="Apple Development: Your Name (TEAMID)" make build
 # Test
 make test
 
-# Run
+# Run from the repo
 make run
-# Or: open SonoTwinApp/SonoTwinApp.app
+
+# Install in /Applications and launch from there (use this for meetings)
+make install
+# Then: open -b com.sonotwin.app
 ```
+
+Privacy grants follow the code signature, not the location: they survive
+rebuilds and `make install` as long as the bundle is signed with the same
+certificate and not edited after signing.
 
 ## CLI Control
 

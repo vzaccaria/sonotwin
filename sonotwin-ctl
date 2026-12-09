@@ -8,7 +8,7 @@ NETCAT="${NETCAT:-/usr/bin/nc}"
 check_socket() {
     if [ ! -S "$SOCKET" ]; then
         echo "Error: SonoTwin app is not running"
-        echo "Start the app first: open SonoTwinApp/SonoTwinApp.app"
+        echo "Start the app first: open -b com.sonotwin.app"
         exit 1
     fi
 }

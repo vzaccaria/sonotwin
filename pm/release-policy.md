@@ -71,8 +71,11 @@ One release commit `chore(release): v<version>` containing:
   fresh empty `## Unreleased` above it.
 - Version bump in `Info.plist` (both keys above).
 
-The app binary and its code signature are not tracked: the bundle is rebuilt
-with `make build`.
+Make the release commit before `make build`: editing `Info.plist` after signing
+invalidates the signature, and macOS then ignores the microphone and screen
+recording grants. The app binary and its code signature are not tracked: the
+bundle is rebuilt with `make build`. After the tag, `make install` puts the
+release in `/Applications`.
 
 ## History conventions
 

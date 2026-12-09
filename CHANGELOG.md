@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added
+
+- `make install` puts the signed app in `/Applications` and launches it from
+  there; privacy grants carry over because they follow the signature.
+
 ## 0.3.0 — 2026-12-09
 
 ### Added
