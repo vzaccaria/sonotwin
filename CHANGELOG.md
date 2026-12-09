@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.0 — 2026-12-09
+
 ### Added
 
 - Status counts the chunks the transcription host kept rejecting
