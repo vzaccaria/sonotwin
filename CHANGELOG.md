@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.4.0 — 2026-12-09
+
 ### Added
 
 - **SonoTwin Setup**: a guided window that opens when SonoTwin cannot record
