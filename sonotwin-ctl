@@ -57,6 +57,8 @@ if value is None:
     print("null")
 elif isinstance(value, bool):
     print("true" if value else "false")
+elif isinstance(value, list):
+    print(", ".join(str(item) for item in value))
 else:
     print(value)
 ' "$field" <<< "$response"
@@ -120,6 +122,10 @@ format_status() {
     fi
     if [ "$mic" != "null" ]; then
         echo "Microphone: $mic"
+    fi
+    local stalled=$(parse_response "$response" "stalledSources")
+    if [ "$stalled" != "null" ]; then
+        echo "Warning: no audio from $stalled; recording continues with silence"
     fi
     format_transcription "$response"
 }

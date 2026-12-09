@@ -79,6 +79,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                     state?.updateLevels(systemRMS: sysRMS, systemPeak: sysPeak, micRMS: micRMS, micPeak: micPeak)
                 }
             }
+            await engine.setStallCallback { [weak state] sources in
+                Task { @MainActor in
+                    state?.updateStalledSources(sources)
+                }
+            }
         }
 
         // MARK: Create Popover

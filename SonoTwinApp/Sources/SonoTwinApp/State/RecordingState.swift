@@ -63,6 +63,9 @@ final class RecordingState {
     private(set) var outputPath: URL?
     /// Name of the microphone captured by the current recording.
     private(set) var activeMicrophoneName: String?
+    /// Sources of the current recording that stopped delivering audio; the WAV continues with
+    /// silence in their place.
+    private(set) var stalledSources: Set<TranscriptionSource> = []
 
     // MARK: - Audio Levels (0.0 to 1.0)
     // These are updated ~30 times per second by the RecordingEngine.
@@ -323,6 +326,10 @@ final class RecordingState {
             let snapshot = await transcriptionRuntime.beginFinishingSession()
             updateTranscriptionStatus(snapshot)
         }
+    }
+
+    func updateStalledSources(_ sources: Set<TranscriptionSource>) {
+        stalledSources = isRecording ? sources : []
     }
 
     /// Called by RecordingEngine to update audio levels for VU meters.

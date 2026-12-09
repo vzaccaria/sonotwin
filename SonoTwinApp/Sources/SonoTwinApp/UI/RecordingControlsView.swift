@@ -74,6 +74,12 @@ struct RecordingControlsView: View {
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
+                        ForEach(state.stalledSources.map(\.rawValue).sorted(), id: \.self) { source in
+                            Label("\(source) silent", systemImage: "exclamationmark.triangle")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                                .help("No audio from \(source) for 2 s; the recording continues with silence")
+                        }
                     }
                 }
             }

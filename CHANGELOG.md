@@ -10,12 +10,20 @@
   stop SonoTwin keeps trying for 2 minutes, then leaves the session for the
   next launch. A chunk the host keeps rejecting is skipped and listed in
   `session.json` (`skippedChunks`).
+- While recording, status and the popover warn when a source has sent no audio
+  for 2 s (`stalledSources` in the socket response).
 
 ### Changed
 
 - Starting a transcribed recording abandons an unfinished earlier session
   (lifecycle `abandoned`) and deletes its chunks instead of leaving them on
   disk.
+
+### Fixed
+
+- When one source stops delivering in a mixed recording, the WAV keeps
+  growing with silence in its place instead of stalling until stop, and memory
+  no longer grows with the outage.
 
 ## 0.1.0 — 2026-12-09
 

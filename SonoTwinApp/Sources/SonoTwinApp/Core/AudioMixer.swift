@@ -40,15 +40,27 @@ final class AudioMixer: @unchecked Sendable {
     /// This ensures we have enough data to mix efficiently.
     private let bufferThreshold: Int
 
+    /// How far one source may run ahead of the other, in interleaved samples. Beyond it the
+    /// silent source is padded with silence, so a source that stops delivering (a headset
+    /// moving to the phone) neither stalls the WAV nor grows memory without bound.
+    private let maxLagSamples: Int
+
     // MARK: - Initialization
 
-    init(writer: WAVWriter, channels: Int = 2, mixRatio: Float = 0.5) {
+    init(
+        writer: WAVWriter,
+        channels: Int = 2,
+        mixRatio: Float = 0.5,
+        sampleRate: Int = 48_000,
+        maxLagSeconds: Double = 1
+    ) {
         self.writer = writer
         self.channels = channels
         self.mixRatio = mixRatio
         // Threshold = 1024 frames * number of channels.
         // A "frame" is one sample per channel.
         self.bufferThreshold = 1024 * channels
+        self.maxLagSamples = Int(Double(sampleRate) * maxLagSeconds) * channels
     }
 
     // MARK: - Adding Audio
@@ -102,6 +114,8 @@ final class AudioMixer: @unchecked Sendable {
 
     /// Mix and write if we have enough samples from both sources.
     private func flushIfReady() {
+        padLaggingSource()
+
         // Only mix the minimum available from both buffers.
         let samplesToMix = min(systemBuffer.count, micBuffer.count)
         guard samplesToMix >= bufferThreshold else { return }
@@ -135,6 +149,16 @@ final class AudioMixer: @unchecked Sendable {
         // Remove the mixed samples from buffers.
         systemBuffer.removeFirst(samplesToMix)
         micBuffer.removeFirst(samplesToMix)
+    }
+
+    /// Fills the source that fell more than `maxLagSamples` behind with silence up to that lag.
+    private func padLaggingSource() {
+        let difference = systemBuffer.count - micBuffer.count
+        if difference > maxLagSamples {
+            micBuffer.append(contentsOf: repeatElement(0, count: difference - maxLagSamples))
+        } else if -difference > maxLagSamples {
+            systemBuffer.append(contentsOf: repeatElement(0, count: -difference - maxLagSamples))
+        }
     }
 
     // MARK: - Final Flush

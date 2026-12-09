@@ -44,6 +44,8 @@ struct CommandHandler {
         /// Microphone captured by the current recording, or the one the next recording will use.
         let microphoneDevice: String?
         let error: String?
+        /// Sources of the current recording that stopped delivering audio, if any.
+        let stalledSources: [String]?
         let transcription: TranscriptionStatus
     }
 
@@ -208,6 +210,9 @@ struct CommandHandler {
                 ? recordingState.activeMicrophoneName ?? recordingState.plannedMicrophoneName
                 : nil,
             error: error,
+            stalledSources: recordingState.stalledSources.isEmpty
+                ? nil
+                : recordingState.stalledSources.map(\.rawValue).sorted(),
             transcription: TranscriptionStatus(
                 enabled: recordingState.transcriptionEnabled,
                 state: recordingState.transcriptionDisplayState,

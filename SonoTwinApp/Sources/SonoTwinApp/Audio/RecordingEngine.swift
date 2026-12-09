@@ -43,6 +43,13 @@ actor RecordingEngine {
     /// Set across the awaits of `startRecording`, so a second start cannot interleave.
     private var isStarting = false
 
+    /// Uptime of the last buffer from each source; a source silent for `stallNanoseconds`
+    /// while recording is reported as stalled (device gone, stream stopped).
+    private var lastDeliveryNanoseconds: [TranscriptionSource: UInt64] = [:]
+    private var stalledSources: Set<TranscriptionSource> = []
+    private var stallCallback: (@Sendable (Set<TranscriptionSource>) -> Void)?
+    private static let stallNanoseconds: UInt64 = 2_000_000_000
+
     enum EngineError: Error, LocalizedError {
         case alreadyStarted
 
@@ -58,6 +65,11 @@ actor RecordingEngine {
     /// The callback must be @Sendable since it's called from actor context.
     func setLevelUpdateCallback(_ callback: @escaping @Sendable (Float, Float, Float, Float) -> Void) {
         self.levelUpdateCallback = callback
+    }
+
+    /// Called on the main actor whenever the set of stalled sources changes.
+    func setStallCallback(_ callback: @escaping @Sendable (Set<TranscriptionSource>) -> Void) {
+        self.stallCallback = callback
     }
 
     // MARK: - Recording Control
@@ -248,6 +260,13 @@ actor RecordingEngine {
         recordingSystemAudio = false
         recordingMicrophone = false
         recordingStartUptimeNanoseconds = nil
+        lastDeliveryNanoseconds.removeAll()
+        if !stalledSources.isEmpty {
+            stalledSources.removeAll()
+            if let stallCallback {
+                await MainActor.run { stallCallback([]) }
+            }
+        }
 
         // Reset meters to zero.
         systemMeter.reset()
@@ -262,6 +281,7 @@ actor RecordingEngine {
         mixing: Bool,
         capturedAtNanoseconds: UInt64
     ) {
+        lastDeliveryNanoseconds[.system] = capturedAtNanoseconds
         systemMeter.process(buffer)
         let transcriptionSamples = routeToTranscription(
             buffer,
@@ -283,6 +303,7 @@ actor RecordingEngine {
         mixing: Bool,
         capturedAtNanoseconds: UInt64
     ) {
+        lastDeliveryNanoseconds[.microphone] = capturedAtNanoseconds
         micMeter.process(buffer)
         let transcriptionSamples = routeToTranscription(
             buffer,
@@ -360,9 +381,33 @@ actor RecordingEngine {
                     callback(sysRMS, sysPeak, micRMS, micPeak)
                 }
             }
+            await reportStalledSources()
 
             // Wait ~33ms (30fps). Use Task.sleep for async-friendly sleeping.
             try? await Task.sleep(nanoseconds: 33_000_000)
+        }
+    }
+
+    /// Publishes the sources that delivered nothing for `stallNanoseconds`, counting from the
+    /// recording start for a source that never delivered.
+    private func reportStalledSources() async {
+        guard let start = recordingStartUptimeNanoseconds else { return }
+        let now = DispatchTime.now().uptimeNanoseconds
+        var stalled: Set<TranscriptionSource> = []
+        for (source, recorded) in [
+            (TranscriptionSource.system, recordingSystemAudio),
+            (.microphone, recordingMicrophone)
+        ] where recorded {
+            let last = lastDeliveryNanoseconds[source] ?? start
+            if now > last, now - last >= Self.stallNanoseconds {
+                stalled.insert(source)
+            }
+        }
+        guard stalled != stalledSources else { return }
+        stalledSources = stalled
+        if let stallCallback {
+            let published = stalled
+            await MainActor.run { stallCallback(published) }
         }
     }
 }

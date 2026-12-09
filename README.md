@@ -22,7 +22,7 @@ creates a sibling `<recording>.sonotwin/` session containing `transcript.txt`,
 - **Permission Management** - Visual indicators and easy access to grant
   permissions
 - **CLI Control** - Control recordings via `sonotwin-ctl` command-line tool
-- **Mixed Recording** - Record system audio, microphone, or both simultaneously
+- **Mixed Recording** - Record system audio, microphone, or both simultaneously. If one source stops delivering (a headset moving to the phone), the WAV keeps growing with silence in its place after 1 s, and the popover and `sonotwin-ctl status` warn which source is silent
 - **Microphone Selection** - Choose the input device in the popover (persisted; falls back to the system default when it is not connected). The device actually captured is shown while recording and by `sonotwin-ctl status`. Select headsets explicitly: during calls macOS may route them only transiently, leaving the system default on the built-in mic, which is muted with the lid closed
 - **Remote Transcription** - Sends chunks to an always-on `whisper-server` on a Tailscale host, keeps microphone and system speech source-tagged, and exposes host health, backlog, errors, and copyable output paths
 
@@ -310,6 +310,8 @@ SonoTwinApp/Sources/SonoTwinApp/
 ```
 
 Fields with no value (`error`, paths before a session exists) are omitted.
+While recording, `"stalledSources": ["microphone"]` lists sources that sent no
+audio for 2 s.
 
 A successful `stop` response has `"recording": false` as soon as the WAV is
 finalized. Its transcription state may remain `"draining"` with a non-zero
