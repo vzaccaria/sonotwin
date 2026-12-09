@@ -83,6 +83,12 @@ struct RecordingControlsView: View {
                     }
                 }
             }
+            if !state.isRecording, let recordingError = state.recordingError {
+                Label(recordingError, systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .lineLimit(2)
+            }
 
             // MARK: Start/Stop Button
             Button(action: onStartStop) {

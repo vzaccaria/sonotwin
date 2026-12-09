@@ -66,6 +66,8 @@ final class RecordingState {
     /// Sources of the current recording that stopped delivering audio; the WAV continues with
     /// silence in their place.
     private(set) var stalledSources: Set<TranscriptionSource> = []
+    /// Why the last recording's WAV stopped being written, if it did.
+    private(set) var recordingError: String?
 
     // MARK: - Audio Levels (0.0 to 1.0)
     // These are updated ~30 times per second by the RecordingEngine.
@@ -213,6 +215,7 @@ final class RecordingState {
         guard !isRecording, !isStopping else { return }
         guard !isStarting else { throw RecordingEngine.EngineError.alreadyStarted }
         isStarting = true
+        recordingError = nil
         defer { isStarting = false }
         guard let engine = recordingEngine else {
             throw NSError(domain: "RecordingState", code: 1,
@@ -330,6 +333,12 @@ final class RecordingState {
 
     func updateStalledSources(_ sources: Set<TranscriptionSource>) {
         stalledSources = isRecording ? sources : []
+    }
+
+    /// The WAV can no longer be written: stop, keeping what is on disk, and say why.
+    func recordingWriteFailed(_ message: String) async {
+        recordingError = message
+        await stopRecording()
     }
 
     /// Called by RecordingEngine to update audio levels for VU meters.

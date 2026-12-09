@@ -34,12 +34,38 @@ final class WAVWriter: @unchecked Sendable {
     private let filePath: URL
 
     /// Running count of audio bytes written (excludes header).
-    private var dataSize: UInt32 = 0
+    private var dataSize: UInt64 = 0
+    /// `dataSize` when the header last recorded it.
+    private var headerDataSize: UInt64 = 0
 
     /// Audio format parameters.
     private let sampleRate: UInt32
     private let channels: UInt16
     private let bitsPerSample: UInt16
+
+    /// RIFF sizes are 32-bit: the data chunk can hold at most this many bytes (about 6.2 h at
+    /// 48 kHz stereo PCM16).
+    private let maxDataBytes: UInt64
+    /// The header is rewritten after this many new bytes (10 s at 48 kHz stereo PCM16), so a
+    /// crash leaves a playable file missing at most that much.
+    private let headerUpdateBytes: UInt64
+
+    /// First write failure; later writes are dropped so the file stays consistent.
+    private(set) var failure: String?
+
+    enum WriterError: Error, LocalizedError {
+        case outputExists(String)
+        case sizeLimitReached
+
+        var errorDescription: String? {
+            switch self {
+            case .outputExists(let path):
+                return "Output file already exists: \(path)"
+            case .sizeLimitReached:
+                return "The WAV file reached its 4 GiB size limit; recording stopped"
+            }
+        }
+    }
 
     /// Thread safety for writes.
     private let lock = NSLock()
@@ -56,15 +82,26 @@ final class WAVWriter: @unchecked Sendable {
         outputPath: URL,
         sampleRate: UInt32 = 48000,
         channels: UInt16 = 2,
-        bitsPerSample: UInt16 = 16
+        bitsPerSample: UInt16 = 16,
+        maxDataBytes: UInt64 = UInt64(UInt32.max) - 36,
+        headerUpdateBytes: UInt64 = 1_920_000
     ) throws {
         self.filePath = outputPath
         self.sampleRate = sampleRate
         self.channels = channels
         self.bitsPerSample = bitsPerSample
+        self.maxDataBytes = maxDataBytes
+        self.headerUpdateBytes = headerUpdateBytes
 
-        FileManager.default.createFile(atPath: outputPath.path, contents: nil)
-        self.fileHandle = try FileHandle(forWritingTo: outputPath)
+        // Never truncate an existing recording: create the file exclusively.
+        let descriptor = open(outputPath.path, O_WRONLY | O_CREAT | O_EXCL, 0o644)
+        guard descriptor >= 0 else {
+            if errno == EEXIST {
+                throw WriterError.outputExists(outputPath.path)
+            }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        self.fileHandle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         try writeHeader()
     }
 
@@ -117,21 +154,30 @@ final class WAVWriter: @unchecked Sendable {
 
     // MARK: - Writing Audio Data
 
-    /// Append raw audio bytes to the file.
+    /// Append raw audio bytes to the file. A failure is kept in `failure` and stops writing.
     func appendSamples(_ samples: Data) {
-        do {
-            try appendSamplesThrowing(samples)
-        } catch {
-            print("Error writing samples: \(error)")
-        }
+        try? appendSamplesThrowing(samples)
     }
 
     func appendSamplesThrowing(_ samples: Data) throws {
         lock.lock()
         defer { lock.unlock() }
+        guard failure == nil else { return }
 
-        try fileHandle.write(contentsOf: samples)
-        dataSize += UInt32(samples.count)
+        do {
+            guard dataSize + UInt64(samples.count) <= maxDataBytes else {
+                throw WriterError.sizeLimitReached
+            }
+            try fileHandle.write(contentsOf: samples)
+            dataSize += UInt64(samples.count)
+            if dataSize - headerDataSize >= headerUpdateBytes {
+                try writeSizes()
+                try fileHandle.seekToEnd()
+            }
+        } catch {
+            failure = error.localizedDescription
+            throw error
+        }
     }
 
     /// Convert a non-interleaved Float32 buffer to interleaved PCM16.
@@ -171,20 +217,19 @@ final class WAVWriter: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
 
-        // MARK: Update RIFF Size
-        // Location: offset 4, value: dataSize + 36
-        // (36 = rest of header after this field)
-        let fileSize = dataSize + 36
-        try fileHandle.seek(toOffset: 4)
-        try fileHandle.write(contentsOf: withUnsafeBytes(of: fileSize.littleEndian) { Data($0) })
-
-        // MARK: Update Data Size
-        // Location: offset 40, value: dataSize
-        try fileHandle.seek(toOffset: 40)
-        try fileHandle.write(contentsOf: withUnsafeBytes(of: dataSize.littleEndian) { Data($0) })
+        try writeSizes()
         try fileHandle.synchronize()
-
-        // Close the file.
         try fileHandle.close()
+    }
+
+    /// Writes the RIFF size (offset 4: data size + 36) and data size (offset 40) for the bytes
+    /// written so far. Leaves the file position at offset 44.
+    private func writeSizes() throws {
+        let size = UInt32(dataSize)
+        try fileHandle.seek(toOffset: 4)
+        try fileHandle.write(contentsOf: withUnsafeBytes(of: (size + 36).littleEndian) { Data($0) })
+        try fileHandle.seek(toOffset: 40)
+        try fileHandle.write(contentsOf: withUnsafeBytes(of: size.littleEndian) { Data($0) })
+        headerDataSize = dataSize
     }
 }

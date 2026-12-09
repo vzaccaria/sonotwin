@@ -23,6 +23,12 @@
 
 ### Fixed
 
+- A recording never overwrites an existing file; `start` fails instead.
+- A WAV interrupted by a crash or power loss plays up to the last 10 s instead
+  of reading as empty.
+- Disk-full or volume errors and the 6.2 h WAV limit stop the recording and
+  are reported (`recordingError` in the socket response) instead of being
+  ignored or crashing the app.
 - When one source stops delivering in a mixed recording, the WAV keeps
   growing with silence in its place instead of stalling until stop, and memory
   no longer grows with the outage.

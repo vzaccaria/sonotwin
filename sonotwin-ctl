@@ -127,6 +127,10 @@ format_status() {
     if [ "$stalled" != "null" ]; then
         echo "Warning: no audio from $stalled; recording continues with silence"
     fi
+    local recording_error=$(parse_response "$response" "recordingError")
+    if [ "$recording_error" != "null" ]; then
+        echo "Recording error: $recording_error"
+    fi
     format_transcription "$response"
 }
 

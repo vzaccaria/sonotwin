@@ -49,6 +49,8 @@ actor RecordingEngine {
     private var stalledSources: Set<TranscriptionSource> = []
     private var stallCallback: (@Sendable (Set<TranscriptionSource>) -> Void)?
     private static let stallNanoseconds: UInt64 = 2_000_000_000
+    private var writeFailureCallback: (@Sendable (String) -> Void)?
+    private var writeFailureReported = false
 
     enum EngineError: Error, LocalizedError {
         case alreadyStarted
@@ -70,6 +72,12 @@ actor RecordingEngine {
     /// Called on the main actor whenever the set of stalled sources changes.
     func setStallCallback(_ callback: @escaping @Sendable (Set<TranscriptionSource>) -> Void) {
         self.stallCallback = callback
+    }
+
+    /// Called on the main actor once if the WAV cannot be written (disk full, volume gone,
+    /// size limit); writing has stopped at that point.
+    func setWriteFailureCallback(_ callback: @escaping @Sendable (String) -> Void) {
+        self.writeFailureCallback = callback
     }
 
     // MARK: - Recording Control
@@ -261,6 +269,7 @@ actor RecordingEngine {
         recordingMicrophone = false
         recordingStartUptimeNanoseconds = nil
         lastDeliveryNanoseconds.removeAll()
+        writeFailureReported = false
         if !stalledSources.isEmpty {
             stalledSources.removeAll()
             if let stallCallback {
@@ -382,6 +391,7 @@ actor RecordingEngine {
                 }
             }
             await reportStalledSources()
+            await reportWriteFailure()
 
             // Wait ~33ms (30fps). Use Task.sleep for async-friendly sleeping.
             try? await Task.sleep(nanoseconds: 33_000_000)
@@ -408,6 +418,14 @@ actor RecordingEngine {
         if let stallCallback {
             let published = stalled
             await MainActor.run { stallCallback(published) }
+        }
+    }
+
+    private func reportWriteFailure() async {
+        guard !writeFailureReported, let failure = writer?.failure else { return }
+        writeFailureReported = true
+        if let writeFailureCallback {
+            await MainActor.run { writeFailureCallback(failure) }
         }
     }
 }

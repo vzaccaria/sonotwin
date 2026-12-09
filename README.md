@@ -11,6 +11,12 @@ Recordings are saved in `~/Documents` by default. A transcribed recording also
 creates a sibling `<recording>.sonotwin/` session containing `transcript.txt`,
 `transcript.jsonl`, and `session.json`.
 
+An existing file is never overwritten: `start` fails if `--output` exists. The
+WAV header is updated every 10 s, so after a crash the file plays up to the last
+update. A WAV holds at most about 6.2 h (the 4 GiB RIFF limit); at that point,
+or if the disk fills or the volume disappears, recording stops and
+`sonotwin-ctl status` and the popover show `Recording error`.
+
 ![snapshot](Assets/snapshot.png)
 
 ## Features

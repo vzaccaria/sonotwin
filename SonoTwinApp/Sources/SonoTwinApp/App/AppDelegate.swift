@@ -84,6 +84,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                     state?.updateStalledSources(sources)
                 }
             }
+            await engine.setWriteFailureCallback { [weak state] message in
+                Task { @MainActor in
+                    await state?.recordingWriteFailed(message)
+                }
+            }
         }
 
         // MARK: Create Popover

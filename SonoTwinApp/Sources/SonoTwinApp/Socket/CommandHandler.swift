@@ -46,6 +46,8 @@ struct CommandHandler {
         let error: String?
         /// Sources of the current recording that stopped delivering audio, if any.
         let stalledSources: [String]?
+        /// Why the current or last recording stopped writing its WAV, if it did.
+        let recordingError: String?
         let transcription: TranscriptionStatus
     }
 
@@ -213,6 +215,7 @@ struct CommandHandler {
             stalledSources: recordingState.stalledSources.isEmpty
                 ? nil
                 : recordingState.stalledSources.map(\.rawValue).sorted(),
+            recordingError: recordingState.recordingError,
             transcription: TranscriptionStatus(
                 enabled: recordingState.transcriptionEnabled,
                 state: recordingState.transcriptionDisplayState,
