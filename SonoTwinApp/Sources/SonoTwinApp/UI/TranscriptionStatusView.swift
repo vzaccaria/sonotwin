@@ -134,6 +134,7 @@ struct TranscriptionStatusView: View {
         case .ready: return state.transcriptionEnabled ? "Ready" : "Server ready"
         case .active: return "Transcribing"
         case .lagging: return "Transcribing — lagging"
+        case .reconnecting: return "Waiting for transcription host…"
         case .draining: return "Finishing transcript…"
         case .complete: return "Transcript complete"
         case .cancelled: return "Transcription cancelled"
@@ -156,7 +157,7 @@ struct TranscriptionStatusView: View {
         switch state.transcriptionDisplayState {
         case .ready, .active, .complete: return .green
         case .checking, .draining: return .blue
-        case .lagging: return .orange
+        case .lagging, .reconnecting: return .orange
         case .failed: return .red
         case .disabled, .idle, .cancelled: return .secondary
         }

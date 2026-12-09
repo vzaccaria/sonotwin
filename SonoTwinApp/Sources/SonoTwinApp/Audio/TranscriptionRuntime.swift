@@ -16,6 +16,8 @@ actor TranscriptionRuntime {
         case ready
         case active
         case lagging
+        /// The host stopped answering; chunks wait on disk and are retried with backoff.
+        case reconnecting
         case draining
         case complete
         case cancelled
@@ -71,8 +73,11 @@ actor TranscriptionRuntime {
     private var jsonlURL: URL?
     private var sessionError: String?
     private var sessionHadFailure = false
+    /// True once the recording stopped and the session only drains its queue.
+    private var sessionFinishing = false
     /// Why the current session stops before its queue is empty, if it does.
     private var interruption: Interruption?
+    private let retryPolicy: RetryPolicy
 
     private enum Interruption {
         /// The user dropped the backlog: keep what is transcribed, never resume.
@@ -81,7 +86,23 @@ actor TranscriptionRuntime {
         case quit
     }
 
-    init(onStatusChange: StatusHandler? = nil) {
+    /// How a session rides out a host that stops answering mid-session.
+    struct RetryPolicy: Sendable {
+        /// First pause after a transient failure; doubles up to `maximumDelay`.
+        var initialDelay: TimeInterval = 1
+        var maximumDelay: TimeInterval = 30
+        /// After the recording stopped, give up once the host has been failing this long; the
+        /// session stays incomplete and resumes on the next launch.
+        var drainGiveUpAfter: TimeInterval = 120
+        /// A chunk the host keeps rejecting (4xx, malformed reply) is skipped after this many
+        /// attempts, so it cannot block the rest of the session.
+        var rejectedAttempts = 3
+
+        static let standard = RetryPolicy()
+    }
+
+    init(retryPolicy: RetryPolicy = .standard, onStatusChange: StatusHandler? = nil) {
+        self.retryPolicy = retryPolicy
         self.onStatusChange = onStatusChange
     }
 
@@ -156,6 +177,7 @@ actor TranscriptionRuntime {
         self.lastCompletedSequence = nil
         self.sessionError = nil
         self.sessionHadFailure = false
+        self.sessionFinishing = false
         self.state = .active
         self.workerTask = Task { [weak self, stream = queue.stream] in
             await self?.consume(stream, store: store, supervisor: supervisor, queue: queue)
@@ -194,6 +216,7 @@ actor TranscriptionRuntime {
         self.lastCompletedSequence = storeSnapshot.lastSequence
         self.sessionError = nil
         self.sessionHadFailure = false
+        self.sessionFinishing = false
         self.state = .active
         self.workerTask = Task { [weak self, stream = queue.stream] in
             await self?.consume(stream, store: store, supervisor: supervisor, queue: queue)
@@ -215,7 +238,8 @@ actor TranscriptionRuntime {
         }
 
         let markDraining = !sessionHadFailure
-        if markDraining {
+        sessionFinishing = true
+        if markDraining, state != .reconnecting {
             state = .draining
         }
         queue.finish()
@@ -381,14 +405,26 @@ actor TranscriptionRuntime {
                 do {
                     try await store.markProduced(chunk)
                     if !(await store.isTranscribed(chunk)) {
-                        let inference = chunk.isSilent
-                            ? Self.emptyInference(for: chunk)
-                            : try await supervisor.transcribe(chunk)
-                        _ = try await store.append(inference)
+                        switch await transcribeWithRetry(chunk, supervisor: supervisor) {
+                        case .transcribed(let inference):
+                            _ = try await store.append(inference)
+                        case .rejected(let reason):
+                            try await store.skip(chunk, reason: reason)
+                        case .interrupted:
+                            break eventLoop
+                        case .hostUnreachable(let message):
+                            sessionHadFailure = true
+                            sessionError = message
+                            state = .failed
+                            try? await store.setLifecycle(.incomplete, error: message)
+                            publishSnapshot()
+                            break eventLoop
+                        }
                     }
                     queue.completeChunk()
                     await refreshStoreSnapshot(store)
                 } catch {
+                    // Local storage failed: nothing a retry against the host can fix.
                     sessionHadFailure = true
                     sessionError = error.localizedDescription
                     state = .failed
@@ -397,6 +433,93 @@ actor TranscriptionRuntime {
                     break eventLoop
                 }
             }
+        }
+    }
+
+    private enum ChunkOutcome {
+        case transcribed(WhisperServerSupervisor.Inference)
+        /// The host answered but kept refusing this chunk.
+        case rejected(String)
+        case interrupted
+        /// The recording stopped and the host stayed unreachable past the drain allowance.
+        case hostUnreachable(String)
+    }
+
+    /// Sends one chunk, riding out a host that is restarting, asleep or briefly off the
+    /// network: transient failures are retried with capped exponential backoff, re-checking
+    /// `/health`, for as long as the recording runs.
+    private func transcribeWithRetry(
+        _ chunk: TranscriptionChunkPipeline.Chunk,
+        supervisor: WhisperServerSupervisor
+    ) async -> ChunkOutcome {
+        if chunk.isSilent {
+            return .transcribed(Self.emptyInference(for: chunk))
+        }
+
+        var delay = retryPolicy.initialDelay
+        var failingSince: Date?
+        var rejections = 0
+        while interruption == nil {
+            do {
+                if case .ready = await supervisor.snapshot().state {} else {
+                    try await supervisor.start()
+                }
+                let inference = try await supervisor.transcribe(chunk)
+                serverState = .ready
+                if state == .reconnecting {
+                    state = sessionFinishing ? .draining : .active
+                    sessionError = nil
+                    publishSnapshot()
+                }
+                return .transcribed(inference)
+            } catch {
+                guard interruption == nil else { return .interrupted }
+                serverState = await supervisor.snapshot().state
+                let message = error.localizedDescription
+                if Self.isTransient(error) {
+                    let since = failingSince ?? Date()
+                    failingSince = since
+                    if sessionFinishing,
+                       Date().timeIntervalSince(since) >= retryPolicy.drainGiveUpAfter {
+                        return .hostUnreachable("Transcription host unreachable: \(message)")
+                    }
+                    state = .reconnecting
+                    sessionError = message
+                    publishSnapshot()
+                    await pause(delay)
+                    delay = min(delay * 2, retryPolicy.maximumDelay)
+                } else {
+                    rejections += 1
+                    if rejections >= retryPolicy.rejectedAttempts {
+                        return .rejected(message)
+                    }
+                    await pause(retryPolicy.initialDelay)
+                }
+            }
+        }
+        return .interrupted
+    }
+
+    /// Network errors, timeouts and server-side errors clear up on their own; a 4xx or a reply
+    /// that does not parse will not.
+    private static func isTransient(_ error: Error) -> Bool {
+        switch error as? WhisperServerSupervisor.SupervisorError {
+        case .requestFailed, .startupTimedOut, .unavailableState, .stopped:
+            return true
+        case .invalidResponse(let status, _):
+            return status >= 500
+        default:
+            return false
+        }
+    }
+
+    /// Sleeps in short steps so a cancel or quit is not held up by a long backoff.
+    private func pause(_ seconds: TimeInterval) async {
+        let deadline = Date().addingTimeInterval(seconds)
+        while interruption == nil, Date() < deadline {
+            let step = min(0.25, deadline.timeIntervalSinceNow)
+            guard step > 0 else { break }
+            try? await Task.sleep(nanoseconds: UInt64(step * 1_000_000_000))
         }
     }
 
@@ -414,7 +537,9 @@ actor TranscriptionRuntime {
             break
         }
         serverState = snapshot.state
-        if case .failed(let message) = snapshot.state {
+        // During a session the retry loop owns the session state; a failed request only means
+        // "reconnecting" there.
+        if case .failed(let message) = snapshot.state, workerTask == nil {
             sessionError = message
             state = .failed
         }

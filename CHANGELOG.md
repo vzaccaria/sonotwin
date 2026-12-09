@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Added
+
+- Live transcription rides out a transcription host that stops answering:
+  status shows `reconnecting`, chunks are retried with backoff while the
+  recording runs and the backlog catches up when the host returns. After a
+  stop SonoTwin keeps trying for 2 minutes, then leaves the session for the
+  next launch. A chunk the host keeps rejecting is skipped and listed in
+  `session.json` (`skippedChunks`).
+
+### Changed
+
+- Starting a transcribed recording abandons an unfinished earlier session
+  (lifecycle `abandoned`) and deletes its chunks instead of leaving them on
+  disk.
+
 ## 0.1.0 — 2026-12-09
 
 ### Added

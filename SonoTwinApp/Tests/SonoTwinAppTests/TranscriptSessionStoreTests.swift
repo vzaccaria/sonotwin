@@ -95,6 +95,44 @@ struct TranscriptSessionStoreTests {
     }
 
     @Test
+    func abandonsOnlyUnfinishedSessionsAndDeletesTheirChunks() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try makeStore(root: root)
+        try await store.setLifecycle(.incomplete, error: "host unreachable")
+        let bundleURL = await store.bundleURL
+        let chunkFile = bundleURL.appendingPathComponent("chunks/system/000000.wav")
+        try FileManager.default.createDirectory(
+            at: chunkFile.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try Data("RIFF".utf8).write(to: chunkFile)
+
+        try await TranscriptSessionStore.abandonUnfinished(bundleURL: bundleURL)
+
+        let manifest = try #require(
+            JSONSerialization.jsonObject(
+                with: Data(contentsOf: bundleURL.appendingPathComponent("session.json"))
+            ) as? [String: Any]
+        )
+        #expect(manifest["lifecycle"] as? String == "abandoned")
+        #expect(!FileManager.default.fileExists(atPath: bundleURL.appendingPathComponent("chunks").path))
+
+        let completeRoot = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: completeRoot) }
+        let complete = try makeStore(root: completeRoot)
+        try await complete.setLifecycle(.complete)
+        let completeURL = await complete.bundleURL
+        try await TranscriptSessionStore.abandonUnfinished(bundleURL: completeURL)
+        let completeManifest = try #require(
+            JSONSerialization.jsonObject(
+                with: Data(contentsOf: completeURL.appendingPathComponent("session.json"))
+            ) as? [String: Any]
+        )
+        #expect(completeManifest["lifecycle"] as? String == "complete")
+    }
+
+    @Test
     func reconcilesOverlapIndependentlyPerSource() async throws {
         let root = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }

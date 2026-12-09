@@ -238,6 +238,14 @@ final class RecordingState {
                 sessionTranscriptionActive = true
                 let snapshot = await runtime.snapshot()
                 if let bundleURL = snapshot.bundleURL {
+                    // Only one session is resumed at launch. An unfinished one it replaces is
+                    // abandoned, so its chunks do not stay on disk unused.
+                    if let previous = userDefaults.string(forKey: Self.activeTranscriptionBundlePathKey),
+                       previous != bundleURL.path {
+                        try? await TranscriptSessionStore.abandonUnfinished(
+                            bundleURL: URL(fileURLWithPath: previous)
+                        )
+                    }
                     userDefaults.set(
                         bundleURL.path,
                         forKey: Self.activeTranscriptionBundlePathKey
@@ -359,7 +367,7 @@ final class RecordingState {
     /// A session with transcription work still to do: live, lagging or draining.
     var canCancelTranscription: Bool {
         switch transcriptionSnapshot.state {
-        case .active, .lagging, .draining: return true
+        case .active, .lagging, .reconnecting, .draining: return true
         default: return false
         }
     }

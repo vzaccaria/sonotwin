@@ -324,6 +324,21 @@ struct FakeWhisperFixture {
         process.isRunning
     }
 
+    /// The next `count` /inference requests answer 503.
+    func failNextRequests(_ count: Int) throws {
+        try Data(String(count).utf8).write(to: root.appendingPathComponent("fail-count"))
+    }
+
+    /// Every /inference request answers 422 until the file is removed.
+    func rejectAllRequests() throws {
+        try Data().write(to: root.appendingPathComponent("reject-all"))
+    }
+
+    var failedRequestCount: Int {
+        let log = try? String(contentsOf: root.appendingPathComponent("failures.log"), encoding: .utf8)
+        return log?.split(separator: "\n").count ?? 0
+    }
+
     func remove() {
         if process.isRunning {
             process.terminate()
@@ -368,6 +383,21 @@ struct FakeWhisperFixture {
             global active
             length = int(self.headers.get("Content-Length", "0"))
             body = self.rfile.read(length)
+            failures = os.path.join(root, "fail-count")
+            if os.path.exists(failures):
+                remaining = int(open(failures).read() or "0")
+                if remaining > 0:
+                    with open(failures, "w") as handle:
+                        handle.write(str(remaining - 1))
+                    with open(os.path.join(root, "failures.log"), "a") as log:
+                        log.write("503\\n")
+                    self.send_json(503, {"error": "temporarily unavailable"})
+                    return
+            if os.path.exists(os.path.join(root, "reject-all")):
+                with open(os.path.join(root, "failures.log"), "a") as log:
+                    log.write("422\\n")
+                self.send_json(422, {"error": "rejected"})
+                return
             if b'name="translate"\\r\\n\\r\\nfalse\\r\\n' not in body:
                 self.send_json(422, {"error": "translate=false is required"})
                 return

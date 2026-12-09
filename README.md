@@ -88,6 +88,14 @@ into invented lines. When a transcribed recording starts, SonoTwin waits up to
 only and status shows why. Such a recording is transcribed afterwards by
 sending the WAV (converted to 16 kHz mono) to the same server's `/inference`.
 
+If the host stops answering during a session, chunks wait on disk and status
+shows `reconnecting`; each chunk is retried with backoff (1 s doubling to 30 s,
+re-checking `/health`) for as long as the recording runs, and the backlog
+drains once the host is back. After the recording stops, SonoTwin keeps trying
+for 2 minutes, then leaves the session `incomplete` for the next launch. A
+chunk the host keeps rejecting (4xx or an unreadable reply, 3 attempts) is
+skipped and listed in `session.json` under `skippedChunks`.
+
 ```bash
 remote/sonotwin-whisper install 100.97.172.27   # brew whisper-cpp, copy model, load agent
 remote/sonotwin-whisper status 100.97.172.27    # launchd state and /health
@@ -317,10 +325,12 @@ completed without inference, as if Whisper had returned no text.
 During a transcribed session, SonoTwin persists the active bundle path. After
 an unexpected termination or a quit, the next launch repairs a trailing partial
 JSONL record and sends any untranscribed atomic chunks to the host before
-clearing the recovery pointer; quitting never waits for the backlog. A
-cancelled session (`session.json` lifecycle `cancelled`) keeps its transcript up
-to the last completed chunk, deletes its chunks and is never resumed; a
-recording in progress continues without transcription.
+clearing the recovery pointer; quitting never waits for the backlog. Only one
+session is resumed: when a new transcribed recording starts, an unfinished
+earlier session becomes `abandoned` and its chunks are deleted (its WAV can be
+transcribed later). A cancelled session (`session.json` lifecycle `cancelled`)
+keeps its transcript up to the last completed chunk, deletes its chunks and is
+never resumed; a recording in progress continues without transcription.
 
 ## Key Swift Concepts Used
 

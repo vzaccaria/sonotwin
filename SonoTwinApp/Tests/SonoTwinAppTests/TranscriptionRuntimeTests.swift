@@ -273,6 +273,88 @@ struct TranscriptionRuntimeTests {
         await relaunched.shutdown()
     }
 
+    private static let fastRetry = TranscriptionRuntime.RetryPolicy(
+        initialDelay: 0.05,
+        maximumDelay: 0.1,
+        drainGiveUpAfter: 5,
+        rejectedAttempts: 3
+    )
+
+    @Test
+    func retriesTransientHostFailuresAndCompletes() async throws {
+        guard FileManager.default.isExecutableFile(atPath: "/usr/bin/python3") else { return }
+        let fixture = try FakeWhisperFixture()
+        defer { fixture.remove() }
+        let bundleURL = try await backlogSession(in: fixture, chunkCount: 3)
+        try fixture.failNextRequests(3)
+
+        let statuses = RuntimeStatusCollector()
+        let runtime = TranscriptionRuntime(retryPolicy: Self.fastRetry) { statuses.record($0) }
+        _ = try await runtime.recoverSession(bundleURL: bundleURL, settings: fixture.settings())
+        await runtime.finishSession()
+
+        let snapshot = await runtime.snapshot()
+        #expect(snapshot.state == .complete)
+        #expect(snapshot.error == nil)
+        #expect(snapshot.lastCompletedSequence == 2)
+        #expect(fixture.failedRequestCount == 3)
+        #expect(fixture.inferenceRequestCount == 3)
+        #expect(statuses.contains(.reconnecting))
+        await runtime.shutdown()
+    }
+
+    @Test
+    func skipsChunksTheHostKeepsRejecting() async throws {
+        guard FileManager.default.isExecutableFile(atPath: "/usr/bin/python3") else { return }
+        let fixture = try FakeWhisperFixture()
+        defer { fixture.remove() }
+        let bundleURL = try await backlogSession(in: fixture, chunkCount: 2)
+        try fixture.rejectAllRequests()
+
+        let runtime = TranscriptionRuntime(retryPolicy: Self.fastRetry)
+        _ = try await runtime.recoverSession(bundleURL: bundleURL, settings: fixture.settings())
+        await runtime.finishSession()
+
+        #expect((await runtime.snapshot()).state == .complete)
+        #expect(fixture.failedRequestCount == 6)
+        let manifest = try manifest(of: bundleURL)
+        #expect(manifest["lifecycle"] as? String == "complete")
+        let skipped = try #require(manifest["skippedChunks"] as? [[String: Any]])
+        #expect(skipped.compactMap { $0["sequence"] as? Int } == [0, 1])
+        #expect(skipped.allSatisfy { ($0["reason"] as? String)?.contains("422") == true })
+        await runtime.shutdown()
+    }
+
+    @Test
+    func stopsDrainingWhenTheHostStaysDownAndResumesLater() async throws {
+        guard FileManager.default.isExecutableFile(atPath: "/usr/bin/python3") else { return }
+        let fixture = try FakeWhisperFixture()
+        defer { fixture.remove() }
+        let bundleURL = try await backlogSession(in: fixture, chunkCount: 2)
+        try fixture.failNextRequests(1_000)
+
+        var policy = Self.fastRetry
+        policy.drainGiveUpAfter = 0.3
+        let runtime = TranscriptionRuntime(retryPolicy: policy)
+        _ = try await runtime.recoverSession(bundleURL: bundleURL, settings: fixture.settings())
+        await runtime.finishSession()
+
+        let failed = await runtime.snapshot()
+        #expect(failed.state == .failed)
+        #expect(failed.error?.contains("unreachable") == true)
+        #expect(try manifest(of: bundleURL)["lifecycle"] as? String == "incomplete")
+        #expect(FileManager.default.fileExists(atPath: bundleURL.appendingPathComponent("chunks").path))
+        await runtime.shutdown()
+
+        try fixture.failNextRequests(0)
+        let relaunched = TranscriptionRuntime(retryPolicy: Self.fastRetry)
+        _ = try await relaunched.recoverSession(bundleURL: bundleURL, settings: fixture.settings())
+        await relaunched.finishSession()
+        #expect((await relaunched.snapshot()).state == .complete)
+        #expect(fixture.inferenceRequestCount == 2)
+        await relaunched.shutdown()
+    }
+
     /// An interrupted session with `chunkCount` produced, untranscribed, non-overlapping chunks.
     private func backlogSession(in fixture: FakeWhisperFixture, chunkCount: Int) async throws -> URL {
         let bundleURL = fixture.root.appendingPathComponent("backlog.sonotwin")

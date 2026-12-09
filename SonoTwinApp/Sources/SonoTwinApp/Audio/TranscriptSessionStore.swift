@@ -7,6 +7,8 @@ actor TranscriptSessionStore {
         case draining
         case complete
         case cancelled
+        /// Unfinished and no longer resumed: a later recording took its place.
+        case abandoned
         case incomplete
         case failed
     }
@@ -108,6 +110,16 @@ actor TranscriptSessionStore {
         var transcribedEndMilliseconds: [String: Int64]?
         var lastSequence: Int?
         var error: String?
+        /// Chunks the host kept rejecting; their audio is in the WAV but not in the transcript.
+        var skippedChunks: [SkippedChunk]?
+    }
+
+    struct SkippedChunk: Codable, Equatable, Sendable {
+        let source: TranscriptionSource
+        let sequence: Int
+        let startMs: Int64
+        let endMs: Int64
+        let reason: String
     }
 
     private struct CandidateSegment {
@@ -217,7 +229,8 @@ actor TranscriptSessionStore {
                 producedEndMilliseconds: [:],
                 transcribedEndMilliseconds: [:],
                 lastSequence: recoveredRecords.last?.seq,
-                error: nil
+                error: nil,
+                skippedChunks: nil
             )
         }
 
@@ -248,6 +261,48 @@ actor TranscriptSessionStore {
         manifest.lifecycle = lifecycle
         manifest.error = error
         try writeManifest()
+    }
+
+    /// Completes a chunk the host keeps rejecting without text, and records the gap.
+    func skip(_ chunk: TranscriptionChunkPipeline.Chunk, reason: String) throws {
+        manifest.skippedChunks = (manifest.skippedChunks ?? []) + [
+            SkippedChunk(
+                source: chunk.source,
+                sequence: chunk.sequence,
+                startMs: chunk.startMilliseconds,
+                endMs: chunk.endMilliseconds,
+                reason: reason
+            )
+        ]
+        _ = try append(
+            WhisperServerSupervisor.Inference(
+                source: chunk.source,
+                chunk: chunk,
+                language: "",
+                durationSeconds: 0,
+                text: "",
+                segments: []
+            )
+        )
+    }
+
+    /// Gives up on an unfinished session that a later recording replaces as the one to resume:
+    /// its chunks are deleted and the WAV remains the source for a later transcription.
+    static func abandonUnfinished(bundleURL: URL) async throws {
+        let store = try reopen(bundleURL: bundleURL)
+        try await store.abandon()
+    }
+
+    private func abandon() throws {
+        switch manifest.lifecycle {
+        case .complete, .cancelled, .abandoned:
+            return
+        default:
+            manifest.lifecycle = .abandoned
+            manifest.error = "Not resumed: a later recording replaced it"
+            try writeManifest()
+            try removeChunks()
+        }
     }
 
     func markProduced(_ chunk: TranscriptionChunkPipeline.Chunk) throws {
@@ -428,7 +483,7 @@ actor TranscriptSessionStore {
     /// cancellation.
     func removeChunks() throws {
         guard !configuration.keepChunks,
-              manifest.lifecycle == .complete || manifest.lifecycle == .cancelled else { return }
+              [.complete, .cancelled, .abandoned].contains(manifest.lifecycle) else { return }
         if FileManager.default.fileExists(atPath: chunksURL.path) {
             try FileManager.default.removeItem(at: chunksURL)
         }
