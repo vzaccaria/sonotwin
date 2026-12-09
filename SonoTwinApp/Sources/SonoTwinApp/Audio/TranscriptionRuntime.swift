@@ -112,7 +112,7 @@ actor TranscriptionRuntime {
 
     func checkServer(settings: Settings) async throws {
         // A check would overwrite the session's state and could replace its server connection.
-        guard workerTask == nil, sessionDrainTask == nil else {
+        guard workerTask == nil, sessionDrainTask == nil, !sessionPreparing else {
             throw RuntimeError.sessionAlreadyActive
         }
         try await ensureServer(settings: settings)
@@ -482,7 +482,6 @@ actor TranscriptionRuntime {
         }
 
         var delay = retryPolicy.initialDelay
-        var failingSince: Date?
         var rejections = 0
         while interruption == nil {
             do {
@@ -504,12 +503,10 @@ actor TranscriptionRuntime {
                 serverState = await client.snapshot().state
                 let message = error.localizedDescription
                 if Self.isTransient(error) {
-                    let since = failingSince ?? Date()
-                    failingSince = since
-                    // The allowance after a stop counts from the stop, not from an outage that
-                    // began while still recording.
+                    // After a stop, keep trying for the allowance counted from the stop itself,
+                    // whenever the outage began.
                     if let stoppedAt = finishingSince,
-                       Date().timeIntervalSince(max(since, stoppedAt)) >= retryPolicy.drainGiveUpAfter {
+                       Date().timeIntervalSince(stoppedAt) >= retryPolicy.drainGiveUpAfter {
                         return .hostUnreachable("Transcription host unreachable: \(message)")
                     }
                     state = .reconnecting

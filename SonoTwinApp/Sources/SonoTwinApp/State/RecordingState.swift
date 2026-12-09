@@ -336,6 +336,7 @@ final class RecordingState {
 
         if let failure = await recordingEngine?.stopRecording() {
             recordingError = recordingError ?? failure
+            lastStop = (.writeError, lastStop?.at ?? Date())
         }
 
         // The archival WAV is complete at this point. Publish that fact before
@@ -470,7 +471,7 @@ private enum TranscriptionConfigurationError: Error, LocalizedError {
         case .missingHost:
             return "Enter the transcription host"
         case .invalidHost(let host):
-            return "Transcription host must be a Tailscale address (100.x, *.ts.net or a MagicDNS name), localhost, or an https URL: \(host)"
+            return "Transcription host must be a Tailscale IP (100.64.0.0/10), a *.ts.net name, localhost, or an https URL: \(host)"
         case .missingLanguage:
             return "Enter a language code or auto"
         case .sessionDraining:
