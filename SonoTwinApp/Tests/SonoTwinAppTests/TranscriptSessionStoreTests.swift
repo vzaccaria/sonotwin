@@ -94,6 +94,43 @@ struct TranscriptSessionStoreTests {
         #expect(records.map(\.text) == ["No.", "No, stop.", "Andiamo e", "e quindi"])
     }
 
+    /// Boundary repeats as Whisper actually produced them in 8 s / 10 s chunks.
+    @Test(arguments: [
+        // Invented lead-in words, then the repeat, ending in a word the first chunk cut off.
+        (
+            "Il professor Giulietti ha chiesto di misurare la latenza del server UI",
+            "Il risultato di misurare la latenza del server UISPER per ogni blocco",
+            "per ogni blocco"
+        ),
+        // The cut word comes back spelled differently.
+        (
+            "ha chiesto di misurare la latenza del server WISP",
+            "di misurare la latenza del server whisper per ogni blocco di 30 secondi",
+            "per ogni blocco di 30 secondi"
+        ),
+        // A lone similar word is new speech, not a repeat.
+        ("we looked at the", "they said no", "they said no"),
+        // Two lead-in words without a long enough repeat after them stay.
+        ("andiamo avanti", "Quindi poi avanti tutta", "Quindi poi avanti tutta")
+    ])
+    func removesBoundaryRepeatsWhisperGarbles(previous: String, next: String, kept: String) async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try makeStore(root: root)
+        let first = chunk(source: .system, sequence: 0, startMilliseconds: 0, endMilliseconds: 10_000, root: root)
+        try await store.markProduced(first)
+        try await store.append(
+            inference(chunk: first, text: previous, segments: [.init(startSeconds: 0, endSeconds: 10, text: previous)])
+        )
+        let second = chunk(source: .system, sequence: 1, startMilliseconds: 8_000, endMilliseconds: 18_000, root: root)
+        try await store.markProduced(second)
+        let records = try await store.append(
+            inference(chunk: second, text: next, segments: [.init(startSeconds: 0, endSeconds: 10, text: next)])
+        )
+
+        #expect(records.map(\.text) == [kept])
+    }
+
     @Test
     func abandonsOnlyUnfinishedSessionsAndDeletesTheirChunks() async throws {
         let root = temporaryDirectory()

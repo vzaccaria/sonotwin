@@ -601,22 +601,69 @@ actor TranscriptSessionStore {
         return String(format: "%02lld:%02lld:%02lld.%03lld", hours, minutes, seconds, millis)
     }
 
+    /// Words Whisper may invent where a chunk starts mid-sentence, before the repeated ones.
+    private static let maxLeadingNoiseWords = 3
+    /// How far back and forward to look for the repeated words.
+    private static let overlapSearchWords = 30
+
+    /// Drops the start of `candidate` that repeats the end of `previous`. The repeat may follow
+    /// a few invented words (the chunk starts mid-sentence) and its first matched word may be
+    /// the full form of a word the previous chunk cut off ("whisp" → "whisper").
     private static func removingRepeatedPrefix(_ candidate: String, after previous: String) -> String {
         let candidateWords = candidate.split(whereSeparator: \Character.isWhitespace).map(String.init)
         let previousWords = previous.split(whereSeparator: \Character.isWhitespace).map(String.init)
         guard !candidateWords.isEmpty, !previousWords.isEmpty else { return candidate }
 
-        let normalizedCandidate = candidateWords.map(normalizedWord)
-        let normalizedPrevious = previousWords.map(normalizedWord)
-        let maximum = min(normalizedCandidate.count, normalizedPrevious.count)
-        var overlap = 0
-        for count in stride(from: maximum, through: 1, by: -1) {
-            if normalizedPrevious.suffix(count).elementsEqual(normalizedCandidate.prefix(count)) {
-                overlap = count
-                break
+        let next = candidateWords.prefix(overlapSearchWords).map(normalizedWord)
+        let last = Array(previousWords.suffix(overlapSearchWords).map(normalizedWord))
+        var dropCount = 0
+        var bestLength = 0
+        for skip in 0...min(maxLeadingNoiseWords, next.count - 1) {
+            for length in stride(from: min(last.count, next.count - skip), through: 1, by: -1) {
+                guard length > bestLength else { break }
+                // Skipping invented words needs more evidence than a plain repeat.
+                guard skip == 0 || length >= 3 else { break }
+                let tail = last.suffix(length)
+                let head = next[skip..<(skip + length)]
+                // A lone repeated word must match exactly: "the" then "they" is new speech.
+                let matches = zip(tail, head).enumerated().allSatisfy { index, pair in
+                    index == length - 1 && length > 1
+                        ? sameOrTruncated(pair.0, pair.1)
+                        : pair.0 == pair.1
+                }
+                if matches {
+                    bestLength = length
+                    dropCount = skip + length
+                    break
+                }
             }
         }
-        return candidateWords.dropFirst(overlap).joined(separator: " ")
+        return candidateWords.dropFirst(dropCount).joined(separator: " ")
+    }
+
+    /// The last word before a chunk boundary is often cut: "ui" for "uisper", "wisp" for
+    /// "whisper".
+    private static func sameOrTruncated(_ previous: String, _ next: String) -> Bool {
+        if previous == next { return true }
+        guard previous.count >= 2, next.count >= 2 else { return false }
+        if next.hasPrefix(previous) || previous.hasPrefix(next) { return true }
+        return previous.first == next.first
+            && editDistance(previous, next) * 2 <= max(previous.count, next.count)
+    }
+
+    private static func editDistance(_ a: String, _ b: String) -> Int {
+        let a = Array(a), b = Array(b)
+        var row = Array(0...b.count)
+        for i in 1...a.count {
+            var diagonal = row[0]
+            row[0] = i
+            for j in 1...b.count {
+                let above = row[j]
+                row[j] = min(row[j] + 1, row[j - 1] + 1, diagonal + (a[i - 1] == b[j - 1] ? 0 : 1))
+                diagonal = above
+            }
+        }
+        return row[b.count]
     }
 
     private static func normalizedWord(_ word: String) -> String {

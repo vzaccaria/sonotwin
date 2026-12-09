@@ -14,6 +14,9 @@
 - Audio and transcript timestamps come from each buffer's capture timestamp
   instead of the moment it reached the app, so delivery jitter no longer
   shifts one source against the other.
+- Words repeated where consecutive chunks overlap are dropped even when Whisper
+  garbles the boundary (a few invented words first, or the cut word spelled
+  differently), so lines no longer repeat half a sentence.
 
 ## 0.3.0 — 2026-12-09
 
