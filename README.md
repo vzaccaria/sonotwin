@@ -68,6 +68,32 @@ While the app is running, use `sonotwin-ctl` from the project root:
 ./sonotwin-ctl stop
 ```
 
+## Transcription Host
+
+Transcription runs on a Mac with Apple Silicon reached over Tailscale; this Mac
+loads no Whisper model. `remote/sonotwin-whisper` installs whisper-server there
+as an always-on LaunchAgent (`com.sonotwin.whisper-server`, `KeepAlive`) bound
+only to the host's Tailscale IPv4 address, so every device on the tailnet can
+reach it and nothing else can. The server has no authentication.
+
+```bash
+remote/sonotwin-whisper install 100.97.172.27   # brew whisper-cpp, copy model, load agent
+remote/sonotwin-whisper status 100.97.172.27    # launchd state and /health
+remote/sonotwin-whisper logs 100.97.172.27
+remote/sonotwin-whisper uninstall 100.97.172.27
+```
+
+`install` is idempotent: it copies the model only when the size differs and
+reloads the agent. Port, threads and model come from `SONOTWIN_WHISPER_PORT`
+(8178), `SONOTWIN_WHISPER_THREADS` (4) and `SONOTWIN_WHISPER_MODEL`
+(`~/Documents/WhisperCppModels/ggml-large-v3-turbo.bin`). Requests must carry
+`language`; the server default is English.
+
+The host needs ssh key login and Homebrew, and must not sleep:
+`sudo pmset -a sleep 0` and `sudo pmset -a autorestart 1`. With FileVault on, an
+unattended reboot waits at the unlock screen and the host stays unreachable;
+use `sudo fdesetup authrestart` for planned reboots.
+
 ## Contextual Copilot
 
 The global skill is installed at `~/.agents/skills/contextual-copilot`. A bare

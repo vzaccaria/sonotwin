@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# Manage the always-on whisper-server LaunchAgent on the transcription host.
+# Runs on this Mac; drives the host over ssh. See README "Transcription host".
+set -euo pipefail
+
+LABEL=com.sonotwin.whisper-server
+PORT=${SONOTWIN_WHISPER_PORT:-8178}
+THREADS=${SONOTWIN_WHISPER_THREADS:-4}
+MODEL=${SONOTWIN_WHISPER_MODEL:-$HOME/Documents/WhisperCppModels/ggml-large-v3-turbo.bin}
+SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10)
+
+usage() {
+    cat <<EOF
+Usage: $(basename "$0") <command> <host>
+
+Commands:
+  install    Install whisper-cpp and the model on <host>, (re)load the LaunchAgent
+  status     Show LaunchAgent state and /health
+  logs       Tail the server log on <host>
+  uninstall  Unload the LaunchAgent and remove its plist (model and brew package stay)
+
+<host> is any ssh destination that is also a Tailscale peer; the server binds
+only to that peer's Tailscale IPv4 address.
+
+Environment:
+  SONOTWIN_WHISPER_PORT     server port (default 8178)
+  SONOTWIN_WHISPER_THREADS  CPU threads (default 4)
+  SONOTWIN_WHISPER_MODEL    local model file to copy (default $MODEL)
+EOF
+}
+
+tailscale_ip() {
+    tailscale ip -4 "$1" 2>/dev/null | head -1
+}
+
+health() {
+    curl -sf --max-time 3 "http://$1:$PORT/health" >/dev/null
+}
+
+install() {
+    local host=$1 ip
+    ip=$(tailscale_ip "$host")
+    [[ -n $ip ]] || { echo "error: $host is not a Tailscale peer" >&2; exit 1; }
+    [[ -r $MODEL ]] || { echo "error: model not readable: $MODEL" >&2; exit 1; }
+
+    local model_name size
+    model_name=$(basename "$MODEL")
+    size=$(stat -f %z "$MODEL")
+    local remote_size
+    remote_size=$("${SSH[@]}" "$host" "mkdir -p ~/.local/share/sonotwin/models && stat -f %z ~/.local/share/sonotwin/models/$model_name 2>/dev/null || echo 0")
+    if [[ $remote_size != "$size" ]]; then
+        echo "copying $model_name to $host"
+        scp -q "$MODEL" "$host:.local/share/sonotwin/models/$model_name"
+    fi
+
+    "${SSH[@]}" "$host" bash -s -- "$LABEL" "$ip" "$PORT" "$THREADS" "$model_name" <<'REMOTE'
+set -euo pipefail
+label=$1 ip=$2 port=$3 threads=$4 model_name=$5
+brew=/opt/homebrew/bin/brew
+[[ -x $brew ]] || { echo "error: Homebrew missing on host" >&2; exit 1; }
+[[ -x /opt/homebrew/bin/whisper-server ]] || "$brew" install whisper-cpp
+
+plist=~/Library/LaunchAgents/$label.plist
+log=~/Library/Logs/sonotwin-whisper-server.log
+mkdir -p ~/Library/LaunchAgents ~/Library/Logs
+cat > "$plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>$label</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/opt/homebrew/bin/whisper-server</string>
+        <string>--model</string><string>$HOME/.local/share/sonotwin/models/$model_name</string>
+        <string>--host</string><string>$ip</string>
+        <string>--port</string><string>$port</string>
+        <string>--threads</string><string>$threads</string>
+        <string>--no-language-probabilities</string>
+    </array>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><true/>
+    <key>ThrottleInterval</key><integer>10</integer>
+    <key>ProcessType</key><string>Interactive</string>
+    <key>StandardOutPath</key><string>$log</string>
+    <key>StandardErrorPath</key><string>$log</string>
+</dict>
+</plist>
+EOF
+domain=gui/$(id -u)
+launchctl bootout "$domain/$label" 2>/dev/null || true
+# bootout returns before the job is fully gone; bootstrap fails until it is.
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    launchctl bootstrap "$domain" "$plist" 2>/dev/null && exit 0
+    sleep 0.5
+done
+launchctl bootstrap "$domain" "$plist"
+REMOTE
+
+    echo "waiting for http://$ip:$PORT/health"
+    for _ in $(seq 60); do
+        if health "$ip"; then
+            echo "ready: http://$ip:$PORT"
+            return
+        fi
+        sleep 1
+    done
+    echo "error: /health did not answer within 60 s; see: $0 logs $host" >&2
+    exit 1
+}
+
+status() {
+    local host=$1 ip
+    ip=$(tailscale_ip "$host")
+    "${SSH[@]}" "$host" "launchctl print gui/\$(id -u)/$LABEL 2>/dev/null | grep -E '^	(state|pid|last exit code|runs) =' || echo 'not loaded'"
+    if [[ -n $ip ]] && health "$ip"; then
+        echo "health: ok http://$ip:$PORT"
+    else
+        echo "health: down http://${ip:-?}:$PORT"
+        return 1
+    fi
+}
+
+logs() {
+    "${SSH[@]}" "$1" "tail -n 50 ~/Library/Logs/sonotwin-whisper-server.log"
+}
+
+uninstall() {
+    "${SSH[@]}" "$1" "launchctl bootout gui/\$(id -u)/$LABEL 2>/dev/null || true; rm -f ~/Library/LaunchAgents/$LABEL.plist"
+    echo "removed $LABEL from $1"
+}
+
+[[ $# -eq 2 ]] || { usage >&2; exit 2; }
+case $1 in
+    install|status|logs|uninstall) "$1" "$2" ;;
+    *) usage >&2; exit 2 ;;
+esac
