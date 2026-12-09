@@ -326,6 +326,44 @@ struct TranscriptionRuntimeTests {
     }
 
     @Test
+    func resumesWithTheSessionsOwnHostAndSkipsSilentChunks() async throws {
+        guard FileManager.default.isExecutableFile(atPath: "/usr/bin/python3") else { return }
+        let fixture = try FakeWhisperFixture()
+        defer { fixture.remove() }
+        let bundleURL = try await backlogSession(in: fixture, chunkCount: 2)
+        let silent = try recoveryChunk(
+            bundleURL: bundleURL,
+            source: .system,
+            sequence: 2,
+            startMilliseconds: 60_000,
+            endMilliseconds: 70_000
+        )
+        try FileManager.default.removeItem(at: silent.url)
+        let writer = try WAVWriter(outputPath: silent.url, sampleRate: 16_000, channels: 1)
+        writer.appendSamples(Data(count: 10 * 16_000 * 2))
+        try writer.finalize()
+
+        // The settings now point elsewhere; the session must still finish on its own host.
+        let runtime = TranscriptionRuntime(retryPolicy: Self.fastRetry)
+        _ = try await runtime.recoverSession(
+            bundleURL: bundleURL,
+            settings: .init(
+                serverURL: try #require(URL(string: "http://127.0.0.1:9")),
+                requestedLanguage: "en",
+                startupTimeout: 0.3
+            )
+        )
+        await runtime.finishSession()
+
+        let snapshot = await runtime.snapshot()
+        #expect(snapshot.state == .complete)
+        #expect(fixture.inferenceRequestCount == 2)
+        #expect(fixture.requestedLanguages == ["auto", "auto"])
+        #expect(try manifest(of: bundleURL)["transcribedChunks"] as? [String: Int] == ["system": 2])
+        await runtime.shutdown()
+    }
+
+    @Test
     func stopsDrainingWhenTheHostStaysDownAndResumesLater() async throws {
         guard FileManager.default.isExecutableFile(atPath: "/usr/bin/python3") else { return }
         let fixture = try FakeWhisperFixture()

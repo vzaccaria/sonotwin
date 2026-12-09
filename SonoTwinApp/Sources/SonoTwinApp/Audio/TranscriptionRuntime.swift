@@ -197,7 +197,15 @@ actor TranscriptionRuntime {
 
         let store = try TranscriptSessionStore.reopen(bundleURL: bundleURL)
         let pendingChunks = try await store.pendingChunks()
-        try await ensureServer(settings: settings)
+        // Finish the session with the host and language it was started with, not whatever the
+        // settings say now; `settings` only fills in what older sessions did not record.
+        let recorded = await store.recordedSettings()
+        let sessionSettings = Settings(
+            serverURL: recorded.serverURL ?? settings.serverURL,
+            requestedLanguage: recorded.requestedLanguage,
+            startupTimeout: settings.startupTimeout
+        )
+        try await ensureServer(settings: sessionSettings)
         guard let supervisor else {
             throw RuntimeError.serverUnavailable
         }

@@ -23,6 +23,8 @@
 - Starting a transcribed recording abandons an unfinished earlier session
   (lifecycle `abandoned`) and deletes its chunks instead of leaving them on
   disk.
+- A transcription resumed at launch uses the host and language it was started
+  with, and skips silent chunks as the live session did.
 
 ### Fixed
 

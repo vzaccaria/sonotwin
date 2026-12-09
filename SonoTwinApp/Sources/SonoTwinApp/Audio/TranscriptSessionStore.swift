@@ -458,7 +458,8 @@ actor TranscriptSessionStore {
                     sequence: sequence,
                     startMilliseconds: startMilliseconds,
                     endMilliseconds: endMilliseconds,
-                    url: chunkURL
+                    url: chunkURL,
+                    isSilent: Self.isSilentChunk(at: chunkURL)
                 )
                 if !isTranscribed(chunk) {
                     pending.append(chunk)
@@ -477,6 +478,22 @@ actor TranscriptSessionStore {
             }
             return lhs.sequence < rhs.sequence
         }
+    }
+
+    /// The host and language the session was started with; nil host for sessions that predate
+    /// recording it.
+    func recordedSettings() -> (serverURL: URL?, requestedLanguage: String) {
+        (manifest.serverURL.flatMap(URL.init(string:)), manifest.requestedLanguage)
+    }
+
+    /// Re-applies the live silence gate to a chunk WAV on disk (16-bit PCM after a 44-byte
+    /// header), so a resumed session skips the same chunks a live one would.
+    private static func isSilentChunk(at url: URL) -> Bool {
+        guard let data = try? Data(contentsOf: url), data.count > 44 else { return false }
+        let sampleRate = data[24..<28].withUnsafeBytes {
+            Int(UInt32(littleEndian: $0.loadUnaligned(as: UInt32.self)))
+        }
+        return TranscriptionChunkPipeline.isSilent(pcm16: Data(data.dropFirst(44)), sampleRate: sampleRate)
     }
 
     /// Deletes the chunk files once nothing will transcribe them again: after completion or
