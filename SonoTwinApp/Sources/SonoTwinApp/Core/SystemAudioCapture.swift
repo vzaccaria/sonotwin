@@ -25,9 +25,9 @@ final class SystemAudioCapture: NSObject, @unchecked Sendable, SCStreamDelegate 
     /// Whether the stream is currently running.
     private var isRunning = false
 
-    /// Callback invoked when audio samples are available.
-    /// AVAudioPCMBuffer contains the audio data in a format ready for processing.
-    var onSamples: ((AVAudioPCMBuffer) -> Void)?
+    /// Callback invoked when audio samples are available, with the uptime (nanoseconds) of
+    /// the first sample when the buffer's timestamp gives it.
+    var onSamples: ((AVAudioPCMBuffer, UInt64?) -> Void)?
 
     /// Audio configuration.
     private let sampleRate: Double
@@ -207,6 +207,6 @@ extension SystemAudioCapture: SCStreamOutput {
 
         // MARK: Deliver to Callback
         // The callback processes the audio (metering, mixing, writing).
-        onSamples?(pcmBuffer)
+        onSamples?(pcmBuffer, CaptureClock.firstSampleUptimeNanoseconds(of: sampleBuffer))
     }
 }

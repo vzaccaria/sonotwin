@@ -52,10 +52,12 @@ actor RecordingEngine {
     private var writeFailureCallback: (@Sendable (String) -> Void)?
     private var writeFailureReported = false
 
-    /// A capture buffer with the uptime at which its callback ran.
+    /// A capture buffer with the uptime at which its callback ran and the uptime of its first
+    /// sample (from the buffer's timestamp, else the callback time minus its duration).
     private struct CapturedBuffer: @unchecked Sendable {
         let buffer: AVAudioPCMBuffer
         let capturedAtNanoseconds: UInt64
+        let firstSampleNanoseconds: UInt64
     }
 
     /// One ordered feed per source; `tearDown` drains them before finalizing the WAV.
@@ -266,7 +268,7 @@ actor RecordingEngine {
     private func makeFeed(
         _ source: TranscriptionSource,
         mixing: Bool
-    ) -> (AVAudioPCMBuffer) -> Void {
+    ) -> (AVAudioPCMBuffer, UInt64?) -> Void {
         let (stream, continuation) = AsyncStream<CapturedBuffer>.makeStream(
             bufferingPolicy: .unbounded
         )
@@ -276,48 +278,36 @@ actor RecordingEngine {
                 guard let self else { return }
                 switch source {
                 case .system:
-                    await self.handleSystemSamples(
-                        captured.buffer,
-                        mixing: mixing,
-                        capturedAtNanoseconds: captured.capturedAtNanoseconds
-                    )
+                    await self.handleSystemSamples(captured, mixing: mixing)
                 case .microphone:
-                    await self.handleMicSamples(
-                        captured.buffer,
-                        mixing: mixing,
-                        capturedAtNanoseconds: captured.capturedAtNanoseconds
-                    )
+                    await self.handleMicSamples(captured, mixing: mixing)
                 }
             }
         })
-        return { buffer in
+        return { buffer, firstSampleNanoseconds in
+            let now = DispatchTime.now().uptimeNanoseconds
+            let duration = buffer.format.sampleRate > 0
+                ? UInt64(Double(buffer.frameLength) * 1_000_000_000 / buffer.format.sampleRate)
+                : 0
             continuation.yield(
                 CapturedBuffer(
                     buffer: buffer,
-                    capturedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
+                    capturedAtNanoseconds: now,
+                    firstSampleNanoseconds: firstSampleNanoseconds
+                        ?? (now > duration ? now - duration : 0)
                 )
             )
         }
     }
 
-    private func handleSystemSamples(
-        _ buffer: AVAudioPCMBuffer,
-        mixing: Bool,
-        capturedAtNanoseconds: UInt64
-    ) {
-        lastDeliveryNanoseconds[.system] = capturedAtNanoseconds
+    private func handleSystemSamples(_ captured: CapturedBuffer, mixing: Bool) {
+        let buffer = captured.buffer
+        lastDeliveryNanoseconds[.system] = captured.capturedAtNanoseconds
         systemMeter.process(buffer)
-        let transcriptionSamples = routeToTranscription(
-            buffer,
-            source: .system,
-            capturedAtNanoseconds: capturedAtNanoseconds
-        )
+        let transcriptionSamples = routeToTranscription(captured, source: .system)
 
         if mixing {
-            mixer?.addSystemAudio(
-                buffer,
-                startFrame: startFrame(of: buffer, capturedAtNanoseconds: capturedAtNanoseconds)
-            )
+            mixer?.addSystemAudio(buffer, startFrame: startFrame(of: captured))
         } else if let transcriptionSamples {
             writer?.appendSamples(transcriptionSamples)
         } else {
@@ -325,24 +315,14 @@ actor RecordingEngine {
         }
     }
 
-    private func handleMicSamples(
-        _ buffer: AVAudioPCMBuffer,
-        mixing: Bool,
-        capturedAtNanoseconds: UInt64
-    ) {
-        lastDeliveryNanoseconds[.microphone] = capturedAtNanoseconds
+    private func handleMicSamples(_ captured: CapturedBuffer, mixing: Bool) {
+        let buffer = captured.buffer
+        lastDeliveryNanoseconds[.microphone] = captured.capturedAtNanoseconds
         micMeter.process(buffer)
-        let transcriptionSamples = routeToTranscription(
-            buffer,
-            source: .microphone,
-            capturedAtNanoseconds: capturedAtNanoseconds
-        )
+        let transcriptionSamples = routeToTranscription(captured, source: .microphone)
 
         if mixing {
-            mixer?.addMicAudio(
-                buffer,
-                startFrame: startFrame(of: buffer, capturedAtNanoseconds: capturedAtNanoseconds)
-            )
+            mixer?.addMicAudio(buffer, startFrame: startFrame(of: captured))
         } else if let transcriptionSamples {
             writer?.appendSamples(transcriptionSamples)
         } else {
@@ -350,57 +330,41 @@ actor RecordingEngine {
         }
     }
 
-    /// Recording-timeline frame of the buffer's first sample, from its capture time.
-    private func startFrame(of buffer: AVAudioPCMBuffer, capturedAtNanoseconds: UInt64) -> Int {
-        let milliseconds = firstSampleMilliseconds(
-            for: buffer,
-            capturedAtNanoseconds: capturedAtNanoseconds
-        )
-        return Int(Double(milliseconds) * buffer.format.sampleRate / 1_000)
+    /// Recording-timeline frame of the buffer's first sample.
+    private func startFrame(of captured: CapturedBuffer) -> Int {
+        guard let recordingStartUptimeNanoseconds,
+              captured.firstSampleNanoseconds > recordingStartUptimeNanoseconds else {
+            return 0
+        }
+        let elapsed = Double(captured.firstSampleNanoseconds - recordingStartUptimeNanoseconds)
+        return Int(elapsed * captured.buffer.format.sampleRate / 1_000_000_000)
     }
 
     private func routeToTranscription(
-        _ buffer: AVAudioPCMBuffer,
-        source: TranscriptionSource,
-        capturedAtNanoseconds: UInt64
+        _ captured: CapturedBuffer,
+        source: TranscriptionSource
     ) -> Data? {
         guard let pipelines = sourceTranscriptionPipelines,
               pipelines.contains(source),
-              let samples = WAVWriter.pcm16Data(from: buffer) else {
+              let samples = WAVWriter.pcm16Data(from: captured.buffer) else {
             return nil
         }
 
-        let firstSampleMilliseconds = firstSampleMilliseconds(
-            for: buffer,
-            capturedAtNanoseconds: capturedAtNanoseconds
-        )
         _ = pipelines.append(
             samples,
             source: source,
-            firstSampleMilliseconds: firstSampleMilliseconds
+            firstSampleMilliseconds: firstSampleMilliseconds(captured)
         )
         return samples
     }
 
-    private func firstSampleMilliseconds(
-        for buffer: AVAudioPCMBuffer,
-        capturedAtNanoseconds: UInt64
-    ) -> Int64 {
+    /// Milliseconds from the recording start to the buffer's first sample.
+    private func firstSampleMilliseconds(_ captured: CapturedBuffer) -> Int64 {
         guard let recordingStartUptimeNanoseconds,
-              buffer.format.sampleRate > 0 else {
+              captured.firstSampleNanoseconds > recordingStartUptimeNanoseconds else {
             return 0
         }
-
-        let elapsedNanoseconds = capturedAtNanoseconds >= recordingStartUptimeNanoseconds
-            ? capturedAtNanoseconds - recordingStartUptimeNanoseconds
-            : 0
-        let bufferNanoseconds = UInt64(
-            Double(buffer.frameLength) * 1_000_000_000 / buffer.format.sampleRate
-        )
-        let firstSampleNanoseconds = elapsedNanoseconds > bufferNanoseconds
-            ? elapsedNanoseconds - bufferNanoseconds
-            : 0
-        return Int64(firstSampleNanoseconds / 1_000_000)
+        return Int64((captured.firstSampleNanoseconds - recordingStartUptimeNanoseconds) / 1_000_000)
     }
 
     // MARK: - Level Update Loop

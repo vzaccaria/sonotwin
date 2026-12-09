@@ -9,6 +9,12 @@
 - Status reports the microphone and screen recording grants (`permissions`;
   `Permissions` in `sonotwin-ctl status`).
 
+### Fixed
+
+- Audio and transcript timestamps come from each buffer's capture timestamp
+  instead of the moment it reached the app, so delivery jitter no longer
+  shifts one source against the other.
+
 ## 0.3.0 — 2026-12-09
 
 ### Added

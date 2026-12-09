@@ -25,8 +25,9 @@ final class MicrophoneCapture: NSObject, @unchecked Sendable, AVCaptureAudioData
     /// Whether we're currently capturing.
     private var isRunning = false
 
-    /// Callback for delivering audio samples.
-    var onSamples: ((AVAudioPCMBuffer) -> Void)?
+    /// Callback for delivering audio samples, with the uptime (nanoseconds) of the first
+    /// sample when the buffer's timestamp gives it.
+    var onSamples: ((AVAudioPCMBuffer, UInt64?) -> Void)?
 
     /// Target output format (consistent sample rate and channels).
     private let outputFormat: AVAudioFormat
@@ -231,6 +232,6 @@ final class MicrophoneCapture: NSObject, @unchecked Sendable, AVCaptureAudioData
         guard status != .error, error == nil else { return }
 
         // MARK: Deliver to Callback
-        onSamples?(outputBuffer)
+        onSamples?(outputBuffer, CaptureClock.firstSampleUptimeNanoseconds(of: sampleBuffer))
     }
 }
