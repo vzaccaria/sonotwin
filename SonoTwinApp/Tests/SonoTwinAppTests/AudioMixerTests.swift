@@ -58,24 +58,28 @@ struct AudioMixerTests {
         let mixer = AudioMixer(writer: writer, maxLagSeconds: 1)
 
         // 0-1 s both; 1-4 s system only (the headset went away); 4-5 s both again, with the
-        // system silent and the microphone loud, so the returning audio is recognizable.
-        for _ in 0..<10 {
-            mixer.addSystemAudio(try tone(seconds: 0.1, level: 0.1))
-            mixer.addMicAudio(try tone(seconds: 0.1, level: 0.1))
+        // system silent and the microphone loud, so the returning audio is recognizable. The
+        // system callback of each 100 ms runs first, as it may in the app.
+        let block = 4_800
+        for index in 0..<10 {
+            mixer.addSystemAudio(try tone(seconds: 0.1, level: 0.1), startFrame: index * block)
+            mixer.addMicAudio(try tone(seconds: 0.1, level: 0.1), startFrame: index * block)
         }
-        for _ in 0..<30 {
-            mixer.addSystemAudio(try tone(seconds: 0.1, level: 0.1))
+        for index in 10..<40 {
+            mixer.addSystemAudio(try tone(seconds: 0.1, level: 0.1), startFrame: index * block)
         }
-        for _ in 0..<10 {
-            mixer.addSystemAudio(try tone(seconds: 0.1, level: 0))
-            mixer.addMicAudio(try tone(seconds: 0.1, level: 0.4))
+        for index in 40..<50 {
+            mixer.addSystemAudio(try tone(seconds: 0.1, level: 0), startFrame: index * block)
+            mixer.addMicAudio(try tone(seconds: 0.1, level: 0.4), startFrame: index * block)
         }
         mixer.flush()
         try writer.finalize()
 
-        // Mixed sample = 0.5 * system + 0.5 * microphone.
-        #expect(abs(try mixedLevel(in: url, atSeconds: 3.5) - 0.05) < 0.005)
-        #expect(abs(try mixedLevel(in: url, atSeconds: 4.5) - 0.2) < 0.005)
+        // Mixed sample = 0.5 * system + 0.5 * microphone, aligned at the 4 s boundary.
+        #expect(abs(try mixedLevel(in: url, atSeconds: 3.99) - 0.05) < 0.005)
+        #expect(abs(try mixedLevel(in: url, atSeconds: 4.01) - 0.2) < 0.005)
+        #expect(abs(try mixedLevel(in: url, atSeconds: 4.99) - 0.2) < 0.005)
+        #expect(abs(try audioSeconds(in: url, finalizing: nil) - 5) < 0.001)
     }
 
     private func tone(seconds: Double, level: Float = 0.1) throws -> AVAudioPCMBuffer {

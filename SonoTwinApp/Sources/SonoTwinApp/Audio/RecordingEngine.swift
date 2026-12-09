@@ -314,7 +314,10 @@ actor RecordingEngine {
         )
 
         if mixing {
-            mixer?.addSystemAudio(buffer)
+            mixer?.addSystemAudio(
+                buffer,
+                startFrame: startFrame(of: buffer, capturedAtNanoseconds: capturedAtNanoseconds)
+            )
         } else if let transcriptionSamples {
             writer?.appendSamples(transcriptionSamples)
         } else {
@@ -336,12 +339,24 @@ actor RecordingEngine {
         )
 
         if mixing {
-            mixer?.addMicAudio(buffer)
+            mixer?.addMicAudio(
+                buffer,
+                startFrame: startFrame(of: buffer, capturedAtNanoseconds: capturedAtNanoseconds)
+            )
         } else if let transcriptionSamples {
             writer?.appendSamples(transcriptionSamples)
         } else {
             writer?.appendSamples(buffer)
         }
+    }
+
+    /// Recording-timeline frame of the buffer's first sample, from its capture time.
+    private func startFrame(of buffer: AVAudioPCMBuffer, capturedAtNanoseconds: UInt64) -> Int {
+        let milliseconds = firstSampleMilliseconds(
+            for: buffer,
+            capturedAtNanoseconds: capturedAtNanoseconds
+        )
+        return Int(Double(milliseconds) * buffer.format.sampleRate / 1_000)
     }
 
     private func routeToTranscription(

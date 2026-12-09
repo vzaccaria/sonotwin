@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Fixed
+
+- A source that resumes after a stall lines up exactly with the other in a
+  mixed recording, placed by its capture time, instead of a buffer late.
+
 ## 0.2.0 — 2026-12-09
 
 ### Added

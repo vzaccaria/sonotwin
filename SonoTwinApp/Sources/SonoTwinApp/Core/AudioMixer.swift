@@ -44,6 +44,9 @@ final class AudioMixer: @unchecked Sendable {
     /// silent source is padded with silence, so a source that stops delivering (a headset
     /// moving to the phone) neither stalls the WAV nor grows memory without bound.
     private let maxLagSamples: Int
+    /// While a source is stalled its gap is padded only up to this far behind the other, so
+    /// that its returning audio, placed by capture time, can fill the rest exactly.
+    private let cushionSamples: Int
 
     // MARK: - Initialization
 
@@ -52,7 +55,8 @@ final class AudioMixer: @unchecked Sendable {
         channels: Int = 2,
         mixRatio: Float = 0.5,
         sampleRate: Int = 48_000,
-        maxLagSeconds: Double = 1
+        maxLagSeconds: Double = 1,
+        cushionSeconds: Double = 0.25
     ) {
         self.writer = writer
         self.channels = channels
@@ -61,6 +65,7 @@ final class AudioMixer: @unchecked Sendable {
         // A "frame" is one sample per channel.
         self.bufferThreshold = 1024 * channels
         self.maxLagSamples = Int(Double(sampleRate) * maxLagSeconds) * channels
+        self.cushionSamples = Int(Double(sampleRate) * cushionSeconds) * channels
     }
 
     private enum Source { case system, microphone }
@@ -68,34 +73,50 @@ final class AudioMixer: @unchecked Sendable {
     /// The source found stalled (more than `maxLagSamples` behind); kept padded to the other
     /// until it delivers again.
     private var stalledSource: Source?
+    /// Frames each source has contributed so far, padding included: its position on the
+    /// recording timeline.
+    private var appendedFrames: [Source: Int] = [.system: 0, .microphone: 0]
 
     // MARK: - Adding Audio
 
-    /// Add system audio samples to the buffer.
-    /// Called from SystemAudioCapture's callback thread.
-    func addSystemAudio(_ buffer: AVAudioPCMBuffer) {
+    /// Add system audio samples. `startFrame` is the recording-timeline frame of the buffer's
+    /// first sample, from its capture time; it places audio that resumes after a stall.
+    func addSystemAudio(_ buffer: AVAudioPCMBuffer, startFrame: Int? = nil) {
+        add(buffer, from: .system, startFrame: startFrame)
+    }
+
+    /// Add microphone samples; see `addSystemAudio`.
+    func addMicAudio(_ buffer: AVAudioPCMBuffer, startFrame: Int? = nil) {
+        add(buffer, from: .microphone, startFrame: startFrame)
+    }
+
+    private func add(_ buffer: AVAudioPCMBuffer, from source: Source, startFrame: Int?) {
         lock.lock()
         defer { lock.unlock() }
 
-        if stalledSource == .system {
-            // Resuming: the gap is already silence up to now, so this audio lines up.
+        if stalledSource == source {
             stalledSource = nil
+            // The gap was padded only up to the cushion: fill the rest of the outage as the
+            // capture time says, so the returning audio lines up with the other source.
+            if let startFrame, startFrame > appendedFrames[source, default: 0] {
+                pad(source, frames: startFrame - appendedFrames[source, default: 0])
+            }
         }
-        appendToBuffer(&systemBuffer, from: buffer)
+        switch source {
+        case .system: appendToBuffer(&systemBuffer, from: buffer)
+        case .microphone: appendToBuffer(&micBuffer, from: buffer)
+        }
+        appendedFrames[source, default: 0] += Int(buffer.frameLength)
         flushIfReady()
     }
 
-    /// Add microphone audio samples to the buffer.
-    /// Called from MicrophoneCapture's callback thread.
-    func addMicAudio(_ buffer: AVAudioPCMBuffer) {
-        lock.lock()
-        defer { lock.unlock() }
-
-        if stalledSource == .microphone {
-            stalledSource = nil
+    private func pad(_ source: Source, frames: Int) {
+        let silence = repeatElement(Float(0), count: frames * channels)
+        switch source {
+        case .system: systemBuffer.append(contentsOf: silence)
+        case .microphone: micBuffer.append(contentsOf: silence)
         }
-        appendToBuffer(&micBuffer, from: buffer)
-        flushIfReady()
+        appendedFrames[source, default: 0] += frames
     }
 
     // MARK: - Private Methods
@@ -160,8 +181,8 @@ final class AudioMixer: @unchecked Sendable {
     }
 
     /// Once one source runs more than `maxLagSamples` ahead, the other has stopped delivering:
-    /// from then until it delivers again, its gap is filled with silence completely, so that
-    /// when it resumes its audio lines up with the present instead of trailing.
+    /// until it delivers again, its gap is filled with silence up to `cushionSamples` behind,
+    /// which keeps the WAV growing and memory bounded.
     private func padLaggingSource() {
         let difference = systemBuffer.count - micBuffer.count
         if difference > maxLagSamples {
@@ -170,10 +191,10 @@ final class AudioMixer: @unchecked Sendable {
             stalledSource = .system
         }
         switch stalledSource {
-        case .microphone where difference > 0:
-            micBuffer.append(contentsOf: repeatElement(0, count: difference))
-        case .system where difference < 0:
-            systemBuffer.append(contentsOf: repeatElement(0, count: -difference))
+        case .microphone where difference > cushionSamples:
+            pad(.microphone, frames: (difference - cushionSamples) / channels)
+        case .system where -difference > cushionSamples:
+            pad(.system, frames: (-difference - cushionSamples) / channels)
         default:
             break
         }
