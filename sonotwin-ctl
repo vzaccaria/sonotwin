@@ -26,6 +26,19 @@ require_response() {
     fi
 }
 
+# JSON string literal for $1, quotes and backslashes escaped.
+json_string() {
+    "$PYTHON" -c 'import json, sys; print(json.dumps(sys.argv[1]))' "$1"
+}
+
+# The app resolves paths against its own working directory, not the caller's.
+absolute_path() {
+    case "$1" in
+        /*) printf '%s\n' "$1" ;;
+        *) printf '%s\n' "$PWD/$1" ;;
+    esac
+}
+
 parse_response() {
     local response="$1"
     local field="$2"
@@ -120,7 +133,7 @@ case "$1" in
         while [ $# -gt 0 ]; do
             case "$1" in
                 --output|-o)
-                    json="$json,\"output\":\"$2\""
+                    json="$json,\"output\":$(json_string "$(absolute_path "$2")")"
                     shift 2
                     ;;
                 --duration|-d)
@@ -144,11 +157,11 @@ case "$1" in
                     shift
                     ;;
                 --transcription-host)
-                    json="$json,\"transcriptionHost\":\"$2\""
+                    json="$json,\"transcriptionHost\":$(json_string "$2")"
                     shift 2
                     ;;
                 --language)
-                    json="$json,\"language\":\"$2\""
+                    json="$json,\"language\":$(json_string "$2")"
                     shift 2
                     ;;
                 *)
@@ -199,7 +212,7 @@ case "$1" in
         check_socket
         json='{"action":"checkTranscription"'
         if [ "$2" = "--transcription-host" ] && [ -n "$3" ]; then
-            json="$json,\"transcriptionHost\":\"$3\""
+            json="$json,\"transcriptionHost\":$(json_string "$3")"
         fi
         response=$(send_command "$json}")
         require_response "$response"

@@ -86,6 +86,10 @@ actor TranscriptionRuntime {
     }
 
     func checkServer(settings: Settings) async throws {
+        // A check would overwrite the session's state and could replace its server connection.
+        guard workerTask == nil, sessionDrainTask == nil else {
+            throw RuntimeError.sessionAlreadyActive
+        }
         try await ensureServer(settings: settings)
         state = .ready
         sessionError = nil

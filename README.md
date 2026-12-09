@@ -5,7 +5,7 @@
 > were created through conversational prompts without manual coding.
 
 A macOS menu bar application for recording system audio and microphone with
-real-time VU meters and optional local live transcription.
+real-time VU meters and optional live transcription on a remote Whisper server.
 
 Recordings are saved in `~/Documents` by default. A transcribed recording also
 creates a sibling `<recording>.sonotwin/` session containing `transcript.txt`,
@@ -285,22 +285,23 @@ SonoTwinApp/Sources/SonoTwinApp/
   "elapsedSeconds": 42,
   "outputPath": "/path/to/file.wav",
   "microphoneDevice": "AirPods Pro",
-  "error": null,
   "transcription": {
     "enabled": true,
     "state": "active",
     "serverState": "ready",
     "serverHealthy": true,
+    "host": "100.97.172.27",
     "bundlePath": "/path/to/file.sonotwin",
     "transcriptPath": "/path/to/file.sonotwin/transcript.txt",
     "jsonlPath": "/path/to/file.sonotwin/transcript.jsonl",
     "lastCompletedSequence": 12,
     "backlog": 1,
-    "lagMilliseconds": 3500,
-    "error": null
+    "lagMilliseconds": 3500
   }
 }
 ```
+
+Fields with no value (`error`, paths before a session exists) are omitted.
 
 A successful `stop` response has `"recording": false` as soon as the WAV is
 finalized. Its transcription state may remain `"draining"` with a non-zero
@@ -348,7 +349,7 @@ popover opens. If System Recording is already enabled but still appears denied:
 2. If the app's signing identity changed, run `make reset-screen-permission`.
 3. Reopen SonoTwin and grant **Screen & System Audio Recording** once.
 
-`make build` signs the complete bundle as `com.sonotwin.app`. By default it uses
-an ad-hoc signature, whose privacy grant can become stale after every rebuild.
-For development, set `SONOTWIN_SIGNING_IDENTITY` to a stable Apple Development
-identity reported by `security find-identity -v -p codesigning`.
+`make build` signs the complete bundle as `com.sonotwin.app` with the identity in
+`SONOTWIN_SIGNING_IDENTITY` (default `SonoTwin Local Development`), so privacy
+grants survive rebuilds. With `SONOTWIN_SIGNING_IDENTITY=-` it signs ad hoc and
+the grant can become stale after every rebuild.

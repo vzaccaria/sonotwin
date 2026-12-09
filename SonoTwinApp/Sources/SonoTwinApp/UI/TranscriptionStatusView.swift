@@ -67,7 +67,11 @@ struct TranscriptionStatusView: View {
                         Label("Check", systemImage: "checkmark.circle")
                     }
                 }
-                .disabled(state.isRecording || state.transcriptionDisplayState == .checking)
+                .disabled(
+                    state.isRecording
+                        || state.canCancelTranscription
+                        || state.transcriptionDisplayState == .checking
+                )
                 .help("Check that the transcription host answers")
             }
 

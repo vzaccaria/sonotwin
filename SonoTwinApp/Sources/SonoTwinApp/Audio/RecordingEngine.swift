@@ -40,6 +40,16 @@ actor RecordingEngine {
 
     private var recordingSystemAudio = false
     private var recordingMicrophone = false
+    /// Set across the awaits of `startRecording`, so a second start cannot interleave.
+    private var isStarting = false
+
+    enum EngineError: Error, LocalizedError {
+        case alreadyStarted
+
+        var errorDescription: String? {
+            "A recording is already starting or running"
+        }
+    }
 
     // MARK: - Configuration
 
@@ -69,7 +79,34 @@ actor RecordingEngine {
         duration: TimeInterval?,
         transcriptionPipelines: SourceTranscriptionPipelines?
     ) async throws -> String? {
-        guard !isRecording else { return nil }
+        guard !isRecording, !isStarting else { throw EngineError.alreadyStarted }
+        isStarting = true
+        defer { isStarting = false }
+
+        do {
+            return try await startSources(
+                to: outputPath,
+                recordSystemAudio: recordSystemAudio,
+                recordMicrophone: recordMicrophone,
+                microphoneDeviceID: microphoneDeviceID,
+                transcriptionPipelines: transcriptionPipelines
+            )
+        } catch {
+            // A source that started before the failure must not keep capturing unseen. The
+            // caller finishes the transcription pipelines; the WAV holds no audio yet.
+            await tearDown(finishPipelines: false)
+            try? FileManager.default.removeItem(at: outputPath)
+            throw error
+        }
+    }
+
+    private func startSources(
+        to outputPath: URL,
+        recordSystemAudio: Bool,
+        recordMicrophone: Bool,
+        microphoneDeviceID: String?,
+        transcriptionPipelines: SourceTranscriptionPipelines?
+    ) async throws -> String? {
 
         let newWriter = try WAVWriter(outputPath: outputPath)
         self.writer = newWriter
@@ -172,7 +209,11 @@ actor RecordingEngine {
 
         // Mark as not recording first to stop the level update loop.
         isRecording = false
+        await tearDown(finishPipelines: true)
+    }
 
+    /// Stops every started capture, flushes and finalizes the WAV and resets session state.
+    private func tearDown(finishPipelines: Bool) async {
         // Stop captures.
         if let sysCapture = systemCapture {
             await sysCapture.stop()
@@ -186,7 +227,7 @@ actor RecordingEngine {
         // Finalize the WAV file (updates header with actual size).
         try? writer?.finalize()
 
-        if let sourceTranscriptionPipelines {
+        if finishPipelines, let sourceTranscriptionPipelines {
             do {
                 try await sourceTranscriptionPipelines.finish()
             } catch {

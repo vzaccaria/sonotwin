@@ -71,6 +71,30 @@ struct TranscriptSessionStoreTests {
     }
 
     @Test
+    func keepsRepeatedWordsBetweenSegmentsOfOneChunk() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try makeStore(root: root)
+        let only = chunk(source: .system, sequence: 0, startMilliseconds: 0, endMilliseconds: 30_000, root: root)
+        try await store.markProduced(only)
+
+        let records = try await store.append(
+            inference(
+                chunk: only,
+                text: "No. No, stop. Andiamo e poi e quindi",
+                segments: [
+                    .init(startSeconds: 0, endSeconds: 1, text: "No."),
+                    .init(startSeconds: 1, endSeconds: 2, text: "No, stop."),
+                    .init(startSeconds: 2, endSeconds: 3.5, text: "Andiamo e"),
+                    .init(startSeconds: 3.5, endSeconds: 5, text: "e quindi")
+                ]
+            )
+        )
+
+        #expect(records.map(\.text) == ["No.", "No, stop.", "Andiamo e", "e quindi"])
+    }
+
+    @Test
     func reconcilesOverlapIndependentlyPerSource() async throws {
         let root = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }

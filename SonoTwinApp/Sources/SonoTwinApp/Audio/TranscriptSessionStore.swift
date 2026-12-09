@@ -271,7 +271,12 @@ actor TranscriptSessionStore {
         let candidates = candidateSegments(from: inference)
         var appended: [Record] = []
         var horizon = committedHorizons[chunk.source] ?? 0
-        var previousText = recentText[chunk.source] ?? ""
+        // Only words heard in the inter-chunk overlap can repeat, so compare against what the
+        // previous chunks committed, never against segments of this same chunk: two adjacent
+        // segments may legitimately start with the word that ended the one before.
+        let previousHorizon = horizon
+        let previousChunkText = recentText[chunk.source] ?? ""
+        var previousText = previousChunkText
         let committedAt = Self.timestamp()
 
         for candidate in candidates {
@@ -279,10 +284,11 @@ actor TranscriptSessionStore {
 
             var text = candidate.text.trimmingCharacters(in: .whitespacesAndNewlines)
             var startMilliseconds = max(candidate.startMilliseconds, horizon)
-            let withinOverlap = candidate.startMilliseconds
-                < horizon + configuration.overlapMilliseconds
+            // The overlap allowance absorbs Whisper's timestamp jitter at the boundary.
+            let withinOverlap = previousHorizon > 0
+                && candidate.startMilliseconds < previousHorizon + configuration.overlapMilliseconds
             if withinOverlap {
-                text = Self.removingRepeatedPrefix(text, after: previousText)
+                text = Self.removingRepeatedPrefix(text, after: previousChunkText)
             }
 
             horizon = max(horizon, candidate.endMilliseconds)

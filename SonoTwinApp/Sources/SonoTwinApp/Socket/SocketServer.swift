@@ -141,6 +141,17 @@ final class SocketServer: @unchecked Sendable {
                 continue
             }
 
+            // A client that disconnects before the reply (Ctrl-C, timeout) must make write()
+            // fail with EPIPE instead of killing the app with SIGPIPE mid-recording.
+            var noSigPipe: Int32 = 1
+            setsockopt(
+                clientSocket,
+                SOL_SOCKET,
+                SO_NOSIGPIPE,
+                &noSigPipe,
+                socklen_t(MemoryLayout<Int32>.size)
+            )
+
             // Handle the client connection asynchronously.
             Task {
                 await self.handleClient(clientSocket)

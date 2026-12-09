@@ -27,12 +27,9 @@
   details; permissions appear only when missing.
 - `make build` signs with the local development identity by default, so
   macOS privacy permissions survive rebuilds.
-- Transcription sends 30 s chunks (28 s stride, 2 s overlap) instead of 5 s
-  ones, so each request fills one Whisper window; transcript lines arrive about
-  30 s after the speech. Silent chunks are skipped without inference.
-- The socket command and `sonotwin-ctl` take `transcriptionHost` /
-  `--transcription-host` instead of `whisperExecutable`/`whisperModel` and
-  `--whisper-server`/`--whisper-model`; status reports the host.
+- Transcription sends 30 s chunks (28 s stride, 2 s overlap), so each request
+  fills one Whisper window; transcript lines arrive about 30 s after the
+  speech. Silent chunks are skipped without inference.
 
 ### Fixed
 
@@ -46,3 +43,9 @@
   recordings without one no longer stop after the same time.
 - When live transcription fails to start, status no longer reports the
   previous session's transcript as the current one.
+- Words repeated between adjacent transcript segments are no longer dropped.
+- Stereo and non-Float32 microphones are captured in their real format.
+- A `sonotwin-ctl` command interrupted before its reply no longer terminates
+  the app; relative `--output` paths resolve against the caller's directory.
+- A start that fails halfway stops every source already capturing, and a
+  second start while one is in progress is refused.

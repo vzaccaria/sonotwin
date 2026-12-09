@@ -56,6 +56,8 @@ final class RecordingState {
     // This pattern exposes state for reading while controlling mutations.
 
     private(set) var isStopping = false
+    /// True across the awaits of `startRecording`; a second start is refused meanwhile.
+    private(set) var isStarting = false
     private(set) var isRecording = false
     private(set) var elapsedTime: TimeInterval = 0
     private(set) var outputPath: URL?
@@ -154,8 +156,11 @@ final class RecordingState {
 
     func updateTranscriptionStatus(_ snapshot: TranscriptionRuntime.Snapshot) {
         transcriptionSnapshot = snapshot
-        // Neither a complete nor a cancelled session is resumed on the next launch.
-        if snapshot.state == .complete || snapshot.state == .cancelled {
+        // Neither a complete nor a cancelled session is resumed on the next launch. Snapshots
+        // reach the main actor out of order, so clear the pointer only for its own session.
+        if snapshot.state == .complete || snapshot.state == .cancelled,
+           let bundlePath = snapshot.bundleURL?.path,
+           userDefaults.string(forKey: Self.activeTranscriptionBundlePathKey) == bundlePath {
             userDefaults.removeObject(forKey: Self.activeTranscriptionBundlePathKey)
         }
     }
@@ -188,7 +193,7 @@ final class RecordingState {
     }
 
     func checkTranscriptionServer() async {
-        guard !isRecording, let runtime = transcriptionRuntime else { return }
+        guard !isRecording, !canCancelTranscription, let runtime = transcriptionRuntime else { return }
         do {
             transcriptionConfigurationError = nil
             try await runtime.checkServer(settings: try transcriptionSettings())
@@ -203,6 +208,9 @@ final class RecordingState {
         // Guard statement: exit early if condition is false.
         // This is cleaner than nested if statements.
         guard !isRecording, !isStopping else { return }
+        guard !isStarting else { throw RecordingEngine.EngineError.alreadyStarted }
+        isStarting = true
+        defer { isStarting = false }
         guard let engine = recordingEngine else {
             throw NSError(domain: "RecordingState", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "Recording engine not initialized"])
@@ -327,6 +335,7 @@ final class RecordingState {
 
     var canStartRecording: Bool {
         !isRecording
+            && !isStarting
             && !isStopping
             && (!transcriptionEnabled || transcriptionDisplayState != .draining)
     }

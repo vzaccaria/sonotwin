@@ -175,52 +175,35 @@ final class MicrophoneCapture: NSObject, @unchecked Sendable, AVCaptureAudioData
     /// This runs on our dedicated queue.
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
 
-        // MARK: Get Input Format
-        guard let formatDesc = sampleBuffer.formatDescription,
-              let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(formatDesc) else { return }
-
-        // MARK: Setup Converter (Lazy)
-        // Create the converter on first sample when we know the input format.
-        if converter == nil {
-            // Input format from the microphone (may be different sample rate).
-            let srcFormat = AVAudioFormat(
-                commonFormat: .pcmFormatFloat32,
-                sampleRate: asbd.pointee.mSampleRate,
-                channels: AVAudioChannelCount(asbd.pointee.mChannelsPerFrame),
-                interleaved: true  // Mic output is typically interleaved
-            )!
-            inputFormat = srcFormat
-
-            // AVAudioConverter handles sample rate and format conversion.
-            converter = AVAudioConverter(from: srcFormat, to: outputFormat)
+        // MARK: Input Format
+        // Use the format the device actually delivers (sample type, channel count, interleaving)
+        // and rebuild the converter when it changes mid-session, e.g. on a Bluetooth profile
+        // switch.
+        guard let formatDesc = sampleBuffer.formatDescription else { return }
+        let sourceFormat = AVAudioFormat(cmAudioFormatDescription: formatDesc)
+        if converter == nil || inputFormat != sourceFormat {
+            inputFormat = sourceFormat
+            converter = AVAudioConverter(from: sourceFormat, to: outputFormat)
         }
 
         guard let converter = converter, let inputFormat = inputFormat else { return }
 
-        // MARK: Extract Audio Data
-        guard let blockBuffer = sampleBuffer.dataBuffer else { return }
-
-        var length = 0
-        var dataPointer: UnsafeMutablePointer<Int8>?
-        CMBlockBufferGetDataPointer(blockBuffer, atOffset: 0, lengthAtOffsetOut: nil,
-                                     totalLengthOut: &length, dataPointerOut: &dataPointer)
-
-        guard let dataPointer = dataPointer else { return }
-
+        // MARK: Copy Input
         let inputFrameCount = AVAudioFrameCount(sampleBuffer.numSamples)
-
-        // MARK: Create Input Buffer
-        guard let inputBuffer = AVAudioPCMBuffer(pcmFormat: inputFormat, frameCapacity: inputFrameCount) else { return }
+        guard inputFrameCount > 0,
+              let inputBuffer = AVAudioPCMBuffer(
+                pcmFormat: inputFormat,
+                frameCapacity: inputFrameCount
+              ) else { return }
         inputBuffer.frameLength = inputFrameCount
 
-        // Copy interleaved data to non-interleaved buffer.
-        let src = UnsafeRawPointer(dataPointer).assumingMemoryBound(to: Float.self)
-        let inputChannels = Int(inputFormat.channelCount)
-        for frame in 0..<Int(inputFrameCount) {
-            for ch in 0..<inputChannels {
-                inputBuffer.floatChannelData![ch][frame] = src[frame * inputChannels + ch]
-            }
-        }
+        // CoreMedia copies into the buffer's own layout, bounded by its capacity.
+        guard CMSampleBufferCopyPCMDataIntoAudioBufferList(
+            sampleBuffer,
+            at: 0,
+            frameCount: Int32(inputFrameCount),
+            into: inputBuffer.mutableAudioBufferList
+        ) == noErr else { return }
 
         // MARK: Resample
         // Calculate output frame count based on sample rate ratio.
