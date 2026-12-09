@@ -4,7 +4,9 @@ Updated: 2026-12-09
 
 ## Roadmap
 
-Active: none (0.3.1 released; no release planned).
+Active (children + detail in bd; run `bd show <id>`):
+
+1. `audioscribe-c3k` — SonoTwin 0.4.0 (guided setup). Detail: `/pm release view`.
 
 Parked: none.
 
