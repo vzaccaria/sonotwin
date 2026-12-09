@@ -2,12 +2,14 @@ import AVFoundation
 import Foundation
 
 final class TranscriptionChunkPipeline: @unchecked Sendable {
-    /// whisper.cpp encodes every request in fixed 30 s windows and pads shorter audio to a full
-    /// window, so each request costs at least one complete encoder pass. Overlap plus cadence must
-    /// stay within one window (≤ 30 s): a longer chunk forces a second, mostly padded pass.
-    static let whisperWindowMilliseconds: Int64 = 30_000
+    /// Length of one chunk, overlap included. A line reaches the transcript about this long
+    /// after it was spoken. whisper.cpp pads every request to a 30 s window, so a 10 s chunk
+    /// costs about as much as a full one (1.45 s against 1.3 s on the M2 host, measured
+    /// 2026-12-09): two sources at one chunk every 8 s keep the host about 36% busy. A shorter
+    /// window also limits what Whisper drops when it ends a window early.
+    static let defaultChunkMilliseconds: Int64 = 10_000
     static let defaultOverlapMilliseconds: Int64 = 2_000
-    static let defaultCadenceMilliseconds: Int64 = whisperWindowMilliseconds - defaultOverlapMilliseconds
+    static let defaultCadenceMilliseconds: Int64 = defaultChunkMilliseconds - defaultOverlapMilliseconds
 
     /// Chunks whose loudest `silenceWindowMilliseconds` window stays below this RMS level skip
     /// inference. A quiet room through a laptop microphone sits around -60 to -70 dBFS (silent

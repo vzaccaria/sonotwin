@@ -15,6 +15,8 @@
 
 ### Changed
 
+- Transcript lines arrive a few seconds after the speech instead of about 30 s:
+  chunks are 10 s long every 8 s (2 s overlap) instead of 30 s every 28 s.
 - Starting a transcribed recording abandons an unfinished earlier session
   (lifecycle `abandoned`) and deletes its chunks instead of leaving them on
   disk.

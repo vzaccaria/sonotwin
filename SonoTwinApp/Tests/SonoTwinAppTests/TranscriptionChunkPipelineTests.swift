@@ -20,19 +20,19 @@ struct TranscriptionChunkPipelineTests {
             onChunkReady: { collector.record($0) }
         )
 
-        #expect(pipeline.append(stereoPCM(seconds: 59)))
+        #expect(pipeline.append(stereoPCM(seconds: 20)))
         try await pipeline.finish()
 
         let chunks = collector.chunks
         #expect(chunks.map(\.source) == [.microphone, .microphone, .microphone])
         #expect(chunks.map(\.sequence) == [0, 1, 2])
-        #expect(chunks.map(\.startMilliseconds) == [0, 26_000, 54_000])
-        #expect(chunks.map(\.endMilliseconds) == [28_000, 56_000, 59_000])
+        #expect(chunks.map(\.startMilliseconds) == [0, 6_000, 14_000])
+        #expect(chunks.map(\.endMilliseconds) == [8_000, 16_000, 20_000])
         #expect(
             chunks.map { $0.url.lastPathComponent } == [
-                "000000_000000000000_000000028000.wav",
-                "000001_000000026000_000000056000.wav",
-                "000002_000000054000_000000059000.wav"
+                "000000_000000000000_000000008000.wav",
+                "000001_000000006000_000000016000.wav",
+                "000002_000000014000_000000020000.wav"
             ]
         )
         #expect(collector.readyFilesExisted == [true, true, true])
@@ -43,10 +43,10 @@ struct TranscriptionChunkPipelineTests {
         )
         #expect(!directoryEntries.contains { $0.pathExtension == "part" })
 
-        let expectedDurations = [28, 30, 5]
+        let expectedDurations = [8, 10, 6]
         #expect(
             Int64(expectedDurations.max() ?? 0) * 1_000
-                == TranscriptionChunkPipeline.whisperWindowMilliseconds
+                == TranscriptionChunkPipeline.defaultChunkMilliseconds
         )
         for (chunk, duration) in zip(chunks, expectedDurations) {
             let wav = try Data(contentsOf: chunk.url)
