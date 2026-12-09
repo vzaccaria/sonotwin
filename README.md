@@ -74,7 +74,10 @@ Transcription runs on a Mac with Apple Silicon reached over Tailscale; this Mac
 loads no Whisper model. `remote/sonotwin-whisper` installs whisper-server there
 as an always-on LaunchAgent (`com.sonotwin.whisper-server`, `KeepAlive`) bound
 only to the host's Tailscale IPv4 address, so every device on the tailnet can
-reach it and nothing else can. The server has no authentication.
+reach it and nothing else can. The server has no authentication. Requests are
+plain HTTP, encrypted by Tailscale's WireGuard tunnel; the app's Info.plist sets
+`NSAllowsArbitraryLoads` because App Transport Security's local-networking
+exception does not cover Tailscale's 100.64.0.0/10 addresses.
 
 ```bash
 remote/sonotwin-whisper install 100.97.172.27   # brew whisper-cpp, copy model, load agent

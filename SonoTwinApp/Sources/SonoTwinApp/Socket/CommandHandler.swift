@@ -16,8 +16,7 @@ struct CommandHandler {
         let systemAudio: Bool?
         let microphone: Bool?
         let transcription: Bool?
-        let whisperExecutable: String?
-        let whisperModel: String?
+        let transcriptionHost: String?
         let language: String?
     }
 
@@ -26,6 +25,7 @@ struct CommandHandler {
         let state: TranscriptionRuntime.State
         let serverState: String
         let serverHealthy: Bool
+        let host: String
         let bundlePath: String?
         let transcriptPath: String?
         let jsonlPath: String?
@@ -73,6 +73,9 @@ struct CommandHandler {
         case .status:
             return encodeResponse(makeResponse(success: true))
         case .checkTranscription:
+            if let host = command.transcriptionHost, !recordingState.isRecording {
+                recordingState.transcriptionHost = host
+            }
             await recordingState.checkTranscriptionServer()
             let healthy = recordingState.transcriptionSnapshot.serverHealthy
             return encodeResponse(
@@ -107,11 +110,8 @@ struct CommandHandler {
         if let transcription = command.transcription {
             recordingState.transcriptionEnabled = transcription
         }
-        if let executable = command.whisperExecutable {
-            recordingState.whisperExecutablePath = executable
-        }
-        if let model = command.whisperModel {
-            recordingState.whisperModelPath = model
+        if let host = command.transcriptionHost {
+            recordingState.transcriptionHost = host
         }
         if let language = command.language {
             recordingState.transcriptionLanguage = language
@@ -198,6 +198,7 @@ struct CommandHandler {
                 state: recordingState.transcriptionDisplayState,
                 serverState: Self.serverStateDescription(snapshot.serverState),
                 serverHealthy: snapshot.serverHealthy,
+                host: recordingState.transcriptionHost,
                 bundlePath: snapshot.bundleURL?.path,
                 transcriptPath: snapshot.transcriptURL?.path,
                 jsonlPath: snapshot.jsonlURL?.path,

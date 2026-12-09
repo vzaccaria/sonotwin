@@ -61,9 +61,10 @@ format_transcription() {
     local transcript=$(parse_response "$response" "transcription.transcriptPath")
     local bundle=$(parse_response "$response" "transcription.bundlePath")
     local error=$(parse_response "$response" "transcription.error")
+    local host=$(parse_response "$response" "transcription.host")
 
     echo "Transcription: $state (enabled: $enabled)"
-    echo "Server: $server (healthy: $healthy)"
+    echo "Server: $server (healthy: $healthy) at ${host:-unset}"
     if [ "$backlog" != "null" ] && [ "$backlog" -gt 0 ] 2>/dev/null; then
         echo "Backlog: $backlog chunks"
     fi
@@ -142,12 +143,8 @@ case "$1" in
                     json="$json,\"transcription\":false"
                     shift
                     ;;
-                --whisper-server)
-                    json="$json,\"whisperExecutable\":\"$2\""
-                    shift 2
-                    ;;
-                --whisper-model)
-                    json="$json,\"whisperModel\":\"$2\""
+                --transcription-host)
+                    json="$json,\"transcriptionHost\":\"$2\""
                     shift 2
                     ;;
                 --language)
@@ -200,7 +197,11 @@ case "$1" in
 
     check-transcription)
         check_socket
-        response=$(send_command '{"action":"checkTranscription"}')
+        json='{"action":"checkTranscription"'
+        if [ "$2" = "--transcription-host" ] && [ -n "$3" ]; then
+            json="$json,\"transcriptionHost\":\"$3\""
+        fi
+        response=$(send_command "$json}")
         require_response "$response"
         success=$(parse_response "$response" "success")
         format_transcription "$response"
@@ -214,7 +215,8 @@ case "$1" in
         echo "  sonotwin-ctl start [OPTIONS]   Start recording"
         echo "  sonotwin-ctl stop              Stop recording"
         echo "  sonotwin-ctl status            Show recording and transcription status"
-        echo "  sonotwin-ctl check-transcription  Start and health-check whisper-server"
+        echo "  sonotwin-ctl check-transcription [--transcription-host HOST]"
+        echo "                                 Health-check the transcription host"
         echo ""
         echo "Start options:"
         echo "  --output, -o FILE       Output WAV path"
@@ -223,8 +225,7 @@ case "$1" in
         echo "  --mic-only              Record microphone only"
         echo "  --transcribe             Enable live transcription"
         echo "  --no-transcription       Disable live transcription"
-        echo "  --whisper-server PATH    Configure whisper-server executable"
-        echo "  --whisper-model PATH     Configure Whisper model"
+        echo "  --transcription-host HOST  Transcription host: host, host:port or http URL"
         echo "  --language CODE          Language code or auto"
         exit 1
         ;;

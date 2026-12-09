@@ -2,9 +2,10 @@ import Foundation
 
 actor TranscriptionRuntime {
     struct Settings: Equatable, Sendable {
-        let executableURL: URL
-        let modelURL: URL
+        let serverURL: URL
         let requestedLanguage: String
+        /// How long to wait for `/health` before reporting the host unreachable.
+        var startupTimeout: TimeInterval = 10
     }
 
     enum State: String, Codable, Sendable {
@@ -110,8 +111,7 @@ actor TranscriptionRuntime {
             configuration: .init(
                 bundleURL: bundleURL,
                 recordingURL: recordingURL,
-                executableURL: settings.executableURL,
-                modelURL: settings.modelURL,
+                serverURL: settings.serverURL,
                 requestedLanguage: settings.requestedLanguage
             )
         )
@@ -288,9 +288,9 @@ actor TranscriptionRuntime {
         do {
             let newSupervisor = try WhisperServerSupervisor(
                 configuration: .init(
-                    executableURL: settings.executableURL,
-                    modelURL: settings.modelURL,
-                    requestedLanguage: normalizedLanguage
+                    serverURL: settings.serverURL,
+                    requestedLanguage: normalizedLanguage,
+                    startupTimeout: settings.startupTimeout
                 ),
                 onStateChange: { [weak self] snapshot in
                     Task {
@@ -307,6 +307,7 @@ actor TranscriptionRuntime {
             serverState = .ready
         } catch {
             state = .failed
+            serverState = .failed(error.localizedDescription)
             sessionError = error.localizedDescription
             publishSnapshot()
             throw error
@@ -356,8 +357,13 @@ actor TranscriptionRuntime {
         generation: UUID
     ) {
         guard generation == supervisorGeneration else { return }
-        if serverState == .ready, snapshot.state == .starting {
+        // Snapshots arrive through unordered tasks; a `.starting` after this generation already
+        // finished starting is stale.
+        switch (serverState, snapshot.state) {
+        case (.ready, .starting), (.failed, .starting):
             return
+        default:
+            break
         }
         serverState = snapshot.state
         if case .failed(let message) = snapshot.state {

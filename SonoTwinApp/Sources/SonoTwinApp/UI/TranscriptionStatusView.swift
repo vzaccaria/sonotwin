@@ -101,25 +101,15 @@ struct TranscriptionStatusView: View {
                 CopyablePathRow(label: "Session", url: bundleURL)
             }
 
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Server settings")
-                    .font(.caption)
+            HStack {
+                Text("Host")
                     .fontWeight(.semibold)
-                pathField("Executable", text: $state.whisperExecutablePath)
-                pathField("Model", text: $state.whisperModelPath)
+                TextField("100.97.172.27:8178", text: $state.transcriptionHost)
+                    .textFieldStyle(.roundedBorder)
+                    .lineLimit(1)
             }
             .font(.caption)
             .disabled(state.isRecording)
-        }
-    }
-
-    private func pathField(_ label: String, text: Binding<String>) -> some View {
-        HStack {
-            Text(label)
-                .frame(width: 62, alignment: .leading)
-            TextField("Not configured", text: text)
-                .textFieldStyle(.roundedBorder)
-                .lineLimit(1)
         }
     }
 

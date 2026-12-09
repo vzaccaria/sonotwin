@@ -170,8 +170,7 @@ struct TranscriptSessionStoreTests {
             configuration: .init(
                 bundleURL: root.appendingPathComponent("meeting.sonotwin"),
                 recordingURL: root.appendingPathComponent("meeting.wav"),
-                executableURL: URL(fileURLWithPath: "/tmp/whisper-server"),
-                modelURL: URL(fileURLWithPath: "/tmp/model.bin"),
+                serverURL: URL(string: "http://127.0.0.1:8178"),
                 requestedLanguage: "auto"
             )
         )

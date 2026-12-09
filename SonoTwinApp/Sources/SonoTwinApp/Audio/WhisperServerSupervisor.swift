@@ -1,41 +1,28 @@
-import Darwin
 import Foundation
 
+/// Client of the always-on whisper-server on the transcription host (see
+/// `remote/sonotwin-whisper`). It checks `/health`, serializes `/inference` requests and
+/// tracks whether the host is usable; it never starts or stops the server itself.
 actor WhisperServerSupervisor {
+    /// Port `remote/sonotwin-whisper` binds by default; used when the host has no port.
+    static let defaultPort = 8178
+
     struct Configuration: Sendable {
-        let executableURL: URL
-        let modelURL: URL
+        let serverURL: URL
         let requestedLanguage: String
-        let port: UInt16?
-        let threads: Int
         let startupTimeout: TimeInterval
         let requestTimeout: TimeInterval
-        let shutdownTimeout: TimeInterval
-        let maxDiagnosticBytes: Int
-        let ownershipRegistry: WhisperServerOwnershipRegistry
 
         init(
-            executableURL: URL,
-            modelURL: URL,
+            serverURL: URL,
             requestedLanguage: String = "auto",
-            port: UInt16? = nil,
-            threads: Int = 4,
             startupTimeout: TimeInterval = 10,
-            requestTimeout: TimeInterval = 15,
-            shutdownTimeout: TimeInterval = 3,
-            maxDiagnosticBytes: Int = 64 * 1_024,
-            ownershipRegistry: WhisperServerOwnershipRegistry = .shared
+            requestTimeout: TimeInterval = 30
         ) {
-            self.executableURL = executableURL
-            self.modelURL = modelURL
+            self.serverURL = serverURL
             self.requestedLanguage = requestedLanguage
-            self.port = port
-            self.threads = threads
             self.startupTimeout = startupTimeout
             self.requestTimeout = requestTimeout
-            self.shutdownTimeout = shutdownTimeout
-            self.maxDiagnosticBytes = maxDiagnosticBytes
-            self.ownershipRegistry = ownershipRegistry
         }
     }
 
@@ -50,12 +37,10 @@ actor WhisperServerSupervisor {
 
     struct Snapshot: Equatable, Sendable {
         let state: State
-        let processIdentifier: Int32?
-        let port: UInt16?
+        let serverURL: URL
         let requestedLanguage: String
         let resolvedLanguage: String?
         let queuedRequestCount: Int
-        let diagnostics: String
     }
 
     struct Segment: Equatable, Sendable {
@@ -75,13 +60,8 @@ actor WhisperServerSupervisor {
 
     enum SupervisorError: Error, Equatable, LocalizedError {
         case invalidConfiguration(String)
-        case executableNotRunnable(String)
-        case modelNotReadable(String)
         case unavailableState(String)
-        case portAllocationFailed(Int32)
-        case launchFailed(String)
-        case startupTimedOut(TimeInterval)
-        case processExited(Int32)
+        case startupTimedOut(URL, TimeInterval)
         case invalidChunk(String)
         case requestFailed(String)
         case invalidResponse(Int, String)
@@ -92,21 +72,11 @@ actor WhisperServerSupervisor {
         var errorDescription: String? {
             switch self {
             case .invalidConfiguration(let message):
-                return "Invalid whisper-server configuration: \(message)"
-            case .executableNotRunnable(let path):
-                return "whisper-server is not executable at \(path)"
-            case .modelNotReadable(let path):
-                return "Whisper model is not readable at \(path)"
+                return "Invalid transcription host configuration: \(message)"
             case .unavailableState(let state):
-                return "whisper-server is unavailable while \(state)"
-            case .portAllocationFailed(let code):
-                return "Unable to allocate a loopback port: errno \(code)"
-            case .launchFailed(let message):
-                return "Unable to launch whisper-server: \(message)"
-            case .startupTimedOut(let timeout):
-                return "whisper-server did not become ready within \(timeout) seconds"
-            case .processExited(let status):
-                return "whisper-server exited with status \(status)"
+                return "Transcription host is unavailable while \(state)"
+            case .startupTimedOut(let url, let timeout):
+                return "Transcription host \(url.absoluteString) did not answer /health within \(Self.seconds(timeout)) s"
             case .invalidChunk(let path):
                 return "Only finalized readable WAV chunks can be transcribed: \(path)"
             case .requestFailed(let message):
@@ -118,8 +88,12 @@ actor WhisperServerSupervisor {
             case .malformedResponse(let message):
                 return "Invalid whisper-server response: \(message)"
             case .stopped:
-                return "whisper-server was stopped"
+                return "Transcription was stopped"
             }
+        }
+
+        private static func seconds(_ value: TimeInterval) -> String {
+            value == value.rounded() ? String(Int(value)) : String(value)
         }
     }
 
@@ -149,30 +123,37 @@ actor WhisperServerSupervisor {
     private let urlSession: URLSession
 
     private var state = State.idle
-    private var process: Process?
-    private var outputPipe: Pipe?
-    private var selectedPort: UInt16?
     private var resolvedLanguage: String?
-    private var diagnosticBuffer = Data()
     private var pendingInferences: [PendingInference] = []
     private var inferenceHead = 0
     private var drainTask: Task<Void, Never>?
-    private var ownershipRecord: WhisperServerOwnershipRecord?
+
+    /// The whisper-server base URL for a host typed by the user: `host`, `host:port` or a full
+    /// `http://` URL. Returns nil when no host can be read from it.
+    static func serverURL(forHost host: String) -> URL? {
+        let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let withScheme = trimmed.contains("://") ? trimmed : "http://\(trimmed)"
+        guard var components = URLComponents(string: withScheme),
+              components.scheme == "http" || components.scheme == "https",
+              let hostName = components.host, !hostName.isEmpty else {
+            return nil
+        }
+        if components.port == nil {
+            components.port = defaultPort
+        }
+        components.path = ""
+        components.query = nil
+        components.fragment = nil
+        return components.url
+    }
 
     init(configuration: Configuration, onStateChange: StateHandler? = nil) throws {
         guard !configuration.requestedLanguage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw SupervisorError.invalidConfiguration("requestedLanguage must not be empty")
         }
-        guard configuration.threads > 0 else {
-            throw SupervisorError.invalidConfiguration("threads must be positive")
-        }
-        guard configuration.startupTimeout > 0,
-              configuration.requestTimeout > 0,
-              configuration.shutdownTimeout > 0 else {
+        guard configuration.startupTimeout > 0, configuration.requestTimeout > 0 else {
             throw SupervisorError.invalidConfiguration("timeouts must be positive")
-        }
-        guard configuration.maxDiagnosticBytes > 0 else {
-            throw SupervisorError.invalidConfiguration("maxDiagnosticBytes must be positive")
         }
 
         let sessionConfiguration = URLSessionConfiguration.ephemeral
@@ -185,6 +166,7 @@ actor WhisperServerSupervisor {
         self.urlSession = URLSession(configuration: sessionConfiguration)
     }
 
+    /// Waits until the host answers `/health`.
     func start() async throws {
         guard drainTask == nil else {
             throw SupervisorError.unavailableState("finishing queued inference")
@@ -196,118 +178,14 @@ actor WhisperServerSupervisor {
             throw SupervisorError.unavailableState(stateDescription)
         }
 
-        guard FileManager.default.isExecutableFile(atPath: configuration.executableURL.path) else {
-            let error = SupervisorError.executableNotRunnable(configuration.executableURL.path)
-            transition(to: .failed(error.localizedDescription))
-            throw error
-        }
-        guard FileManager.default.isReadableFile(atPath: configuration.modelURL.path) else {
-            let error = SupervisorError.modelNotReadable(configuration.modelURL.path)
-            transition(to: .failed(error.localizedDescription))
-            throw error
-        }
-
-        do {
-            let reclaimResult = try await configuration.ownershipRegistry.reclaimOrphanedServer()
-            if case .liveOwner(let ownerProcessIdentifier) = reclaimResult {
-                let error = SupervisorError.unavailableState(
-                    "another SonoTwin process \(ownerProcessIdentifier) owns whisper-server"
-                )
-                transition(to: .failed(error.localizedDescription))
-                throw error
-            }
-        } catch let error as SupervisorError {
-            throw error
-        } catch {
-            let supervisorError = SupervisorError.launchFailed(error.localizedDescription)
-            transition(to: .failed(supervisorError.localizedDescription))
-            throw supervisorError
-        }
-
-        let port: UInt16
-        do {
-            port = try configuration.port ?? Self.allocateLoopbackPort()
-        } catch {
-            let supervisorError = error as? SupervisorError
-                ?? .launchFailed(error.localizedDescription)
-            transition(to: .failed(supervisorError.localizedDescription))
-            throw supervisorError
-        }
-
-        selectedPort = port
         resolvedLanguage = nil
-        diagnosticBuffer.removeAll(keepingCapacity: true)
         transition(to: .starting)
-
-        let process = Process()
-        let pipe = Pipe()
-        process.executableURL = configuration.executableURL
-        process.arguments = [
-            "--model", configuration.modelURL.path,
-            "--language", configuration.requestedLanguage,
-            "--host", "127.0.0.1",
-            "--port", String(port),
-            "--threads", String(configuration.threads),
-            "--no-language-probabilities"
-        ]
-        let ownershipToken = UUID().uuidString
-        var environment = ProcessInfo.processInfo.environment
-        environment[WhisperServerOwnershipRegistry.environmentKey] = ownershipToken
-        process.environment = environment
-        process.standardOutput = pipe
-        process.standardError = pipe
-
-        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            let data = handle.availableData
-            guard !data.isEmpty else { return }
-            Task { await self?.appendDiagnostics(data) }
-        }
-        process.terminationHandler = { [weak self] terminatedProcess in
-            let status = terminatedProcess.terminationStatus
-            let identifier = terminatedProcess.processIdentifier
-            Task { await self?.processDidExit(identifier: identifier, status: status) }
-        }
-
-        self.process = process
-        self.outputPipe = pipe
-
         do {
-            try process.run()
-            let record = try await configuration.ownershipRegistry.recordOwnership(
-                serverProcessIdentifier: process.processIdentifier,
-                token: ownershipToken
-            )
-            guard self.process === process, process.isRunning else {
-                await configuration.ownershipRegistry.removeOwnership(record)
-                throw SupervisorError.processExited(process.terminationStatus)
-            }
-            ownershipRecord = record
-        } catch {
-            if process.isRunning {
-                process.terminate()
-                await waitForProcessExit(process, timeout: configuration.shutdownTimeout)
-            }
-            await cleanupProcessResources()
-            let supervisorError = error as? SupervisorError
-                ?? .launchFailed(error.localizedDescription)
-            transition(to: .failed(supervisorError.localizedDescription))
-            throw supervisorError
-        }
-
-        do {
-            try await waitUntilReady(port: port)
-            guard process.isRunning else {
-                throw SupervisorError.processExited(process.terminationStatus)
-            }
+            try await waitUntilReady()
             transition(to: .ready)
         } catch {
             let supervisorError = error as? SupervisorError
-                ?? .launchFailed(error.localizedDescription)
-            if process.isRunning {
-                process.terminate()
-                await waitForProcessExit(process, timeout: configuration.shutdownTimeout)
-            }
-            await cleanupProcessResources()
+                ?? .requestFailed(error.localizedDescription)
             transition(to: .failed(supervisorError.localizedDescription))
             throw supervisorError
         }
@@ -333,11 +211,7 @@ actor WhisperServerSupervisor {
         }
     }
 
-    func restart() async throws {
-        await stop()
-        try await start()
-    }
-
+    /// Fails queued requests and waits for the one in flight; the remote server keeps running.
     func stop() async {
         switch state {
         case .idle, .stopped:
@@ -349,19 +223,8 @@ actor WhisperServerSupervisor {
 
         transition(to: .stopping)
         failQueuedInferences(with: .stopped)
-
-        if let process, process.isRunning {
-            process.terminate()
-            await waitForProcessExit(process, timeout: configuration.shutdownTimeout)
-            if process.isRunning {
-                Darwin.kill(process.processIdentifier, SIGKILL)
-                await waitForProcessExit(process, timeout: 1)
-            }
-        }
-
         let activeDrain = drainTask
         await activeDrain?.value
-        await cleanupProcessResources()
         transition(to: .stopped)
     }
 
@@ -392,58 +255,36 @@ actor WhisperServerSupervisor {
     private func makeSnapshot() -> Snapshot {
         Snapshot(
             state: state,
-            processIdentifier: process?.isRunning == true ? process?.processIdentifier : nil,
-            port: selectedPort,
+            serverURL: configuration.serverURL,
             requestedLanguage: configuration.requestedLanguage,
             resolvedLanguage: resolvedLanguage,
-            queuedRequestCount: pendingInferences.count - inferenceHead,
-            diagnostics: String(decoding: diagnosticBuffer, as: UTF8.self)
+            queuedRequestCount: pendingInferences.count - inferenceHead
         )
     }
 
-    private func appendDiagnostics(_ data: Data) {
-        diagnosticBuffer.append(data)
-        if diagnosticBuffer.count > configuration.maxDiagnosticBytes {
-            diagnosticBuffer.removeFirst(
-                diagnosticBuffer.count - configuration.maxDiagnosticBytes
-            )
-        }
-        publishSnapshot()
-    }
-
-    private func processDidExit(identifier: Int32, status: Int32) async {
-        guard process?.processIdentifier == identifier else { return }
-        switch state {
-        case .stopping, .stopped:
-            return
-        default:
-            let error = SupervisorError.processExited(status)
-            transition(to: .failed(error.localizedDescription))
-            failQueuedInferences(with: error)
-        }
-        await cleanupProcessResources()
-    }
-
-    private func waitUntilReady(port: UInt16) async throws {
+    private func waitUntilReady() async throws {
         let deadline = Date().addingTimeInterval(configuration.startupTimeout)
-        let healthURL = URL(string: "http://127.0.0.1:\(port)/health")!
+        let healthURL = configuration.serverURL.appendingPathComponent("health")
 
         while Date() < deadline {
-            if let process, !process.isRunning {
-                throw SupervisorError.processExited(process.terminationStatus)
-            }
-
             var request = URLRequest(url: healthURL)
-            request.timeoutInterval = min(0.5, configuration.startupTimeout)
-            if let (_, response) = try? await urlSession.data(for: request),
-               let httpResponse = response as? HTTPURLResponse,
-               httpResponse.statusCode == 200 {
-                return
+            request.timeoutInterval = min(2, configuration.startupTimeout)
+            do {
+                let (_, response) = try await urlSession.data(for: request)
+                if (response as? HTTPURLResponse)?.statusCode == 200 {
+                    return
+                }
+            } catch let error as URLError
+                where error.code == .appTransportSecurityRequiresSecureConnection {
+                // A policy refusal never resolves by waiting.
+                throw SupervisorError.requestFailed(error.localizedDescription)
+            } catch {
+                // Host down, restarting or still loading the model: retry until the deadline.
             }
-            try await Task.sleep(nanoseconds: 100_000_000)
+            try await Task.sleep(nanoseconds: 200_000_000)
         }
 
-        throw SupervisorError.startupTimedOut(configuration.startupTimeout)
+        throw SupervisorError.startupTimedOut(configuration.serverURL, configuration.startupTimeout)
     }
 
     private func drainInferenceQueue() async {
@@ -479,10 +320,6 @@ actor WhisperServerSupervisor {
     }
 
     private func performInference(_ chunk: TranscriptionChunkPipeline.Chunk) async throws -> Inference {
-        guard let port = selectedPort else {
-            throw SupervisorError.unavailableState("missing server port")
-        }
-
         let language = configuration.requestedLanguage
         let boundary = "SonoTwin-\(UUID().uuidString)"
         let audio: Data
@@ -503,8 +340,7 @@ actor WhisperServerSupervisor {
                 "translate": "false"
             ]
         )
-        let inferenceURL = URL(string: "http://127.0.0.1:\(port)/inference")!
-        var urlRequest = URLRequest(url: inferenceURL)
+        var urlRequest = URLRequest(url: configuration.serverURL.appendingPathComponent("inference"))
         urlRequest.httpMethod = "POST"
         urlRequest.timeoutInterval = configuration.requestTimeout
         urlRequest.setValue(
@@ -520,9 +356,6 @@ actor WhisperServerSupervisor {
         } catch {
             let supervisorError = SupervisorError.requestFailed(error.localizedDescription)
             transition(to: .failed(supervisorError.localizedDescription))
-            if let process, process.isRunning {
-                process.terminate()
-            }
             throw supervisorError
         }
 
@@ -582,26 +415,6 @@ actor WhisperServerSupervisor {
         pendingInferences.removeSubrange(inferenceHead...)
     }
 
-    private func waitForProcessExit(_ process: Process, timeout: TimeInterval) async {
-        let deadline = Date().addingTimeInterval(timeout)
-        while process.isRunning, Date() < deadline {
-            try? await Task.sleep(nanoseconds: 50_000_000)
-        }
-    }
-
-    private func cleanupProcessResources() async {
-        outputPipe?.fileHandleForReading.readabilityHandler = nil
-        process?.terminationHandler = nil
-        outputPipe = nil
-        process = nil
-
-        let record = ownershipRecord
-        ownershipRecord = nil
-        if let record {
-            await configuration.ownershipRegistry.removeOwnership(record)
-        }
-    }
-
     private static func multipartBody(
         boundary: String,
         filename: String,
@@ -624,44 +437,5 @@ actor WhisperServerSupervisor {
         }
         body.append("--\(boundary)--\r\n".data(using: .utf8)!)
         return body
-    }
-
-    private static func allocateLoopbackPort() throws -> UInt16 {
-        let descriptor = Darwin.socket(AF_INET, SOCK_STREAM, 0)
-        guard descriptor >= 0 else {
-            throw SupervisorError.portAllocationFailed(errno)
-        }
-        defer { Darwin.close(descriptor) }
-
-        var address = sockaddr_in()
-        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        address.sin_family = sa_family_t(AF_INET)
-        address.sin_port = in_port_t(0)
-        address.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
-
-        let bindResult = withUnsafePointer(to: &address) { addressPointer in
-            addressPointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.bind(
-                    descriptor,
-                    $0,
-                    socklen_t(MemoryLayout<sockaddr_in>.size)
-                )
-            }
-        }
-        guard bindResult == 0 else {
-            throw SupervisorError.portAllocationFailed(errno)
-        }
-
-        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
-        let nameResult = withUnsafeMutablePointer(to: &address) { addressPointer in
-            addressPointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.getsockname(descriptor, $0, &length)
-            }
-        }
-        guard nameResult == 0 else {
-            throw SupervisorError.portAllocationFailed(errno)
-        }
-
-        return UInt16(bigEndian: address.sin_port)
     }
 }

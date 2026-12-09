@@ -7,7 +7,9 @@
 - Menu bar app that records system audio, microphone, or both to a WAV file,
   with live level meters.
 - `sonotwin-ctl` to start, stop and inspect recordings of the running app.
-- Optional live transcription with a local Whisper server: microphone and
+- Optional live transcription on a remote Whisper server, an always-on
+  `whisper-server` on a Tailscale host installed with `remote/sonotwin-whisper`
+  (no Whisper model is loaded on the recording Mac): microphone and
   system audio are transcribed separately into `transcript.txt` and
   `transcript.jsonl` next to the recording, with progress in the popover and in
   `sonotwin-ctl status`.
@@ -23,13 +25,15 @@
 - Transcription sends 30 s chunks (28 s stride, 2 s overlap) instead of 5 s
   ones, so each request fills one Whisper window; transcript lines arrive about
   30 s after the speech. Silent chunks are skipped without inference.
+- The socket command and `sonotwin-ctl` take `transcriptionHost` /
+  `--transcription-host` instead of `whisperExecutable`/`whisperModel` and
+  `--whisper-server`/`--whisper-model`; status reports the host.
 
 ### Fixed
 
 - Stopping a recording no longer waits for the transcription backlog; the
   remaining audio is transcribed afterwards.
-- Transcriptions interrupted by a crash resume on the next launch, and a leftover
-  Whisper server is stopped.
+- Transcriptions interrupted by a crash resume on the next launch.
 - The spoken language is kept instead of being translated to English.
 - Permission status refreshes after granting access in System Settings.
 - A `--duration` limit applies only to the recording it was given for; later

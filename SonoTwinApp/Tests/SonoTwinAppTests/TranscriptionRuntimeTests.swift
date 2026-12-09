@@ -12,11 +12,7 @@ struct TranscriptionRuntimeTests {
 
         let statuses = RuntimeStatusCollector()
         let runtime = TranscriptionRuntime { statuses.record($0) }
-        let settings = TranscriptionRuntime.Settings(
-            executableURL: fixture.executableURL,
-            modelURL: fixture.modelURL,
-            requestedLanguage: "auto"
-        )
+        let settings = fixture.settings()
 
         try await runtime.checkServer(settings: settings)
         #expect((await runtime.snapshot()).serverHealthy)
@@ -100,11 +96,7 @@ struct TranscriptionRuntimeTests {
         let pipelines = try await runtime.startSession(
             recordingURL: fixture.root.appendingPathComponent("meeting.wav"),
             sources: [.microphone, .system],
-            settings: .init(
-                executableURL: fixture.executableURL,
-                modelURL: fixture.modelURL,
-                requestedLanguage: "auto"
-            )
+            settings: fixture.settings()
         )
         #expect(
             pipelines.append(
@@ -174,8 +166,7 @@ struct TranscriptionRuntimeTests {
                 configuration: .init(
                     bundleURL: bundleURL,
                     recordingURL: fixture.root.appendingPathComponent("interrupted.wav"),
-                    executableURL: fixture.executableURL,
-                    modelURL: fixture.modelURL,
+                    serverURL: fixture.serverURL,
                     requestedLanguage: "auto"
                 )
             )
@@ -203,11 +194,7 @@ struct TranscriptionRuntimeTests {
         let runtime = TranscriptionRuntime()
         let draining = try await runtime.recoverSession(
             bundleURL: bundleURL,
-            settings: .init(
-                executableURL: fixture.executableURL,
-                modelURL: fixture.modelURL,
-                requestedLanguage: "auto"
-            )
+            settings: fixture.settings()
         )
         #expect(draining.state == .draining)
         await runtime.finishSession()
@@ -231,31 +218,27 @@ struct TranscriptionRuntimeTests {
     }
 
     @Test
-    func invalidServerConfigurationBecomesActionableFailure() async throws {
+    func unreachableHostBecomesActionableFailure() async throws {
         let statuses = RuntimeStatusCollector()
         let runtime = TranscriptionRuntime { statuses.record($0) }
-        let missingExecutable = URL(fileURLWithPath: "/missing/whisper-server")
+        let closedPort = try #require(URL(string: "http://127.0.0.1:9"))
 
         do {
             try await runtime.checkServer(
-                settings: .init(
-                    executableURL: missingExecutable,
-                    modelURL: URL(fileURLWithPath: "/missing/model.bin"),
-                    requestedLanguage: "auto"
-                )
+                settings: .init(serverURL: closedPort, requestedLanguage: "auto", startupTimeout: 0.3)
             )
-            Issue.record("missing server configuration must fail")
+            Issue.record("an unreachable host must fail")
         } catch {
             #expect(
                 error as? WhisperServerSupervisor.SupervisorError
-                    == .executableNotRunnable(missingExecutable.path)
+                    == .startupTimedOut(closedPort, 0.3)
             )
         }
 
         let snapshot = await runtime.snapshot()
         #expect(snapshot.state == .failed)
         #expect(!snapshot.serverHealthy)
-        #expect(snapshot.error?.contains(missingExecutable.path) == true)
+        #expect(snapshot.error?.contains(closedPort.absoluteString) == true)
         #expect(statuses.contains(.failed))
     }
 
@@ -265,11 +248,7 @@ struct TranscriptionRuntimeTests {
         let fixture = try FakeWhisperFixture()
         defer { fixture.remove() }
         let runtime = TranscriptionRuntime()
-        let settings = TranscriptionRuntime.Settings(
-            executableURL: fixture.executableURL,
-            modelURL: fixture.modelURL,
-            requestedLanguage: "auto"
-        )
+        let settings = fixture.settings()
 
         let pipelines = try await runtime.startSession(
             recordingURL: fixture.root.appendingPathComponent("previous.wav"),
@@ -287,12 +266,12 @@ struct TranscriptionRuntimeTests {
                 recordingURL: fixture.root.appendingPathComponent("next.wav"),
                 sources: [.microphone],
                 settings: .init(
-                    executableURL: URL(fileURLWithPath: "/missing/whisper-server"),
-                    modelURL: fixture.modelURL,
-                    requestedLanguage: "auto"
+                    serverURL: try #require(URL(string: "http://127.0.0.1:9")),
+                    requestedLanguage: "auto",
+                    startupTimeout: 0.3
                 )
             )
-            Issue.record("a missing server must fail the new session")
+            Issue.record("an unreachable host must fail the new session")
         } catch {}
 
         let snapshot = await runtime.snapshot()
@@ -307,18 +286,14 @@ struct TranscriptionRuntimeTests {
     @Test
     func checksConfiguredRealServerHealth() async throws {
         let environment = ProcessInfo.processInfo.environment
-        guard let executablePath = environment["WHISPER_SERVER_PATH"],
-              let modelPath = environment["WHISPER_MODEL_PATH"] else {
+        guard let host = environment["WHISPER_SERVER_URL"],
+              let serverURL = WhisperServerSupervisor.serverURL(forHost: host) else {
             return
         }
 
         let runtime = TranscriptionRuntime()
         try await runtime.checkServer(
-            settings: .init(
-                executableURL: URL(fileURLWithPath: executablePath),
-                modelURL: URL(fileURLWithPath: modelPath),
-                requestedLanguage: "auto"
-            )
+            settings: .init(serverURL: serverURL, requestedLanguage: "auto")
         )
         let snapshot = await runtime.snapshot()
         #expect(snapshot.state == .ready)

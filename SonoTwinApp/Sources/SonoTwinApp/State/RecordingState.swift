@@ -95,11 +95,9 @@ final class RecordingState {
     var transcriptionEnabled: Bool {
         didSet { userDefaults.set(transcriptionEnabled, forKey: "transcriptionEnabled") }
     }
-    var whisperExecutablePath: String {
-        didSet { userDefaults.set(whisperExecutablePath, forKey: "whisperExecutablePath") }
-    }
-    var whisperModelPath: String {
-        didSet { userDefaults.set(whisperModelPath, forKey: "whisperModelPath") }
+    /// whisper-server host: `host`, `host:port` or an `http://` URL (port defaults to 8178).
+    var transcriptionHost: String {
+        didSet { userDefaults.set(transcriptionHost, forKey: "transcriptionHost") }
     }
     var transcriptionLanguage: String {
         didSet { userDefaults.set(transcriptionLanguage, forKey: "transcriptionLanguage") }
@@ -134,10 +132,9 @@ final class RecordingState {
         self.userDefaults = userDefaults
         let defaults = userDefaults
         transcriptionEnabled = defaults.object(forKey: "transcriptionEnabled") as? Bool ?? false
-        whisperExecutablePath = defaults.string(forKey: "whisperExecutablePath")
-            ?? Self.discoverWhisperExecutable()
-        whisperModelPath = defaults.string(forKey: "whisperModelPath")
-            ?? Self.discoverWhisperModel()
+        transcriptionHost = defaults.string(forKey: "transcriptionHost")
+            ?? ProcessInfo.processInfo.environment["SONOTWIN_TRANSCRIPTION_HOST"]
+            ?? ""
         transcriptionLanguage = defaults.string(forKey: "transcriptionLanguage") ?? "auto"
         microphoneDeviceID = defaults.string(forKey: "microphoneDeviceID") ?? ""
     }
@@ -355,66 +352,18 @@ final class RecordingState {
     }
 
     private func transcriptionSettings() throws -> TranscriptionRuntime.Settings {
-        let executable = whisperExecutablePath.trimmingCharacters(in: .whitespacesAndNewlines)
-        let model = whisperModelPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let host = transcriptionHost.trimmingCharacters(in: .whitespacesAndNewlines)
         let language = transcriptionLanguage.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !executable.isEmpty else {
-            throw TranscriptionConfigurationError.missingExecutable
+        guard !host.isEmpty else {
+            throw TranscriptionConfigurationError.missingHost
         }
-        guard !model.isEmpty else {
-            throw TranscriptionConfigurationError.missingModel
+        guard let serverURL = WhisperServerSupervisor.serverURL(forHost: host) else {
+            throw TranscriptionConfigurationError.invalidHost(host)
         }
         guard !language.isEmpty else {
             throw TranscriptionConfigurationError.missingLanguage
         }
-        return .init(
-            executableURL: URL(fileURLWithPath: NSString(string: executable).expandingTildeInPath),
-            modelURL: URL(fileURLWithPath: NSString(string: model).expandingTildeInPath),
-            requestedLanguage: language
-        )
-    }
-
-    private static func discoverWhisperExecutable() -> String {
-        if let configured = ProcessInfo.processInfo.environment["SONOTWIN_WHISPER_SERVER"],
-           !configured.isEmpty {
-            return configured
-        }
-
-        let pathCandidates = ProcessInfo.processInfo.environment["PATH", default: ""]
-            .split(separator: ":")
-            .map { String($0) + "/whisper-server" }
-        let candidates = pathCandidates + [
-            "/opt/homebrew/bin/whisper-server",
-            "/usr/local/bin/whisper-server"
-        ]
-        return candidates.first {
-            FileManager.default.isExecutableFile(atPath: $0)
-        } ?? ""
-    }
-
-    private static func discoverWhisperModel() -> String {
-        if let configured = ProcessInfo.processInfo.environment["SONOTWIN_WHISPER_MODEL"],
-           !configured.isEmpty {
-            return configured
-        }
-
-        let documents = FileManager.default.urls(
-            for: .documentDirectory,
-            in: .userDomainMask
-        ).first
-        guard let directory = documents?.appendingPathComponent(
-            "WhisperCppModels",
-            isDirectory: true
-        ), let entries = try? FileManager.default.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: nil
-        ) else {
-            return ""
-        }
-        let models = entries.filter { $0.pathExtension.lowercased() == "bin" }
-        return models.first {
-            $0.lastPathComponent == "ggml-large-v3-turbo.bin"
-        }?.path ?? models.first?.path ?? ""
+        return .init(serverURL: serverURL, requestedLanguage: language)
     }
 
     /// Generate a filename like "recording_2024-01-15_14-30-45.wav"
@@ -436,17 +385,17 @@ final class RecordingState {
 }
 
 private enum TranscriptionConfigurationError: Error, LocalizedError {
-    case missingExecutable
-    case missingModel
+    case missingHost
+    case invalidHost(String)
     case missingLanguage
     case sessionDraining
 
     var errorDescription: String? {
         switch self {
-        case .missingExecutable:
-            return "Choose a whisper-server executable"
-        case .missingModel:
-            return "Choose a Whisper model"
+        case .missingHost:
+            return "Enter the transcription host"
+        case .invalidHost(let host):
+            return "Transcription host is not a host, host:port or http URL: \(host)"
         case .missingLanguage:
             return "Enter a language code or auto"
         case .sessionDraining:

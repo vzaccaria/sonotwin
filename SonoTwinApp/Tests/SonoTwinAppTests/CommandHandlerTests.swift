@@ -10,6 +10,7 @@ struct CommandHandlerTests {
         defer { defaults.removePersistentDomain(forName: defaultsSuiteName(defaults)) }
         let state = RecordingState(userDefaults: defaults)
         state.transcriptionEnabled = true
+        state.transcriptionHost = "mini:8178"
         state.updateTranscriptionStatus(
             .init(
                 state: .lagging,
@@ -36,6 +37,7 @@ struct CommandHandlerTests {
         #expect(response.transcription.state == .lagging)
         #expect(response.transcription.serverState == "ready")
         #expect(response.transcription.serverHealthy)
+        #expect(response.transcription.host == "mini:8178")
         #expect(response.transcription.transcriptPath == "/tmp/meeting.sonotwin/transcript.txt")
         #expect(response.transcription.lastCompletedSequence == 12)
         #expect(response.transcription.backlog == 3)
@@ -48,7 +50,7 @@ struct CommandHandlerTests {
         defer { defaults.removePersistentDomain(forName: defaultsSuiteName(defaults)) }
         let state = RecordingState(userDefaults: defaults)
         let command = Data(
-            #"{"action":"start","transcription":true,"whisperExecutable":"/tmp/server","whisperModel":"/tmp/model.bin","language":"it"}"#.utf8
+            #"{"action":"start","transcription":true,"transcriptionHost":"100.97.172.27","language":"it"}"#.utf8
         )
 
         let responseData = await CommandHandler(recordingState: state).handle(command)
@@ -57,8 +59,7 @@ struct CommandHandlerTests {
         #expect(!response.success)
         #expect(response.error == "Recording engine not initialized")
         #expect(state.transcriptionEnabled)
-        #expect(state.whisperExecutablePath == "/tmp/server")
-        #expect(state.whisperModelPath == "/tmp/model.bin")
+        #expect(state.transcriptionHost == "100.97.172.27")
         #expect(state.transcriptionLanguage == "it")
     }
 
@@ -113,8 +114,7 @@ struct CommandHandlerTests {
         )
         let state = RecordingState(userDefaults: defaults)
         state.transcriptionEnabled = true
-        state.whisperExecutablePath = "/tmp/fake-whisper-server"
-        state.whisperModelPath = "/tmp/fake-model.bin"
+        state.transcriptionHost = "127.0.0.1:9"
         state.setRecordingEngine(engine)
         state.setTranscriptionRuntime(runtime)
         let output = root.appendingPathComponent("meeting.wav")

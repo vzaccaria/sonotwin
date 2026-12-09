@@ -27,8 +27,9 @@ actor TranscriptSessionStore {
     struct Configuration: Sendable {
         let bundleURL: URL
         let recordingURL: URL
-        let executableURL: URL
-        let modelURL: URL
+        /// whisper-server the session was started against; nil for sessions recorded before it
+        /// was stored.
+        let serverURL: URL?
         let requestedLanguage: String
         let cadenceMilliseconds: Int64
         let overlapMilliseconds: Int64
@@ -37,8 +38,7 @@ actor TranscriptSessionStore {
         init(
             bundleURL: URL,
             recordingURL: URL,
-            executableURL: URL,
-            modelURL: URL,
+            serverURL: URL?,
             requestedLanguage: String,
             cadenceMilliseconds: Int64 = TranscriptionChunkPipeline.defaultCadenceMilliseconds,
             overlapMilliseconds: Int64 = TranscriptionChunkPipeline.defaultOverlapMilliseconds,
@@ -46,8 +46,7 @@ actor TranscriptSessionStore {
         ) {
             self.bundleURL = bundleURL
             self.recordingURL = recordingURL
-            self.executableURL = executableURL
-            self.modelURL = modelURL
+            self.serverURL = serverURL
             self.requestedLanguage = requestedLanguage
             self.cadenceMilliseconds = cadenceMilliseconds
             self.overlapMilliseconds = overlapMilliseconds
@@ -96,8 +95,9 @@ actor TranscriptSessionStore {
         let cadenceMs: Int64
         let overlapMs: Int64
         let backend: String
-        let executablePath: String
-        let modelPath: String
+        /// Absent in sessions written while the server ran locally; their executable and model
+        /// paths are ignored.
+        let serverURL: String?
         let requestedLanguage: String
         var detectedLanguage: String?
         var lifecycle: Lifecycle
@@ -143,8 +143,7 @@ actor TranscriptSessionStore {
             configuration: .init(
                 bundleURL: bundleURL,
                 recordingURL: URL(fileURLWithPath: manifest.recordingPath),
-                executableURL: URL(fileURLWithPath: manifest.executablePath),
-                modelURL: URL(fileURLWithPath: manifest.modelPath),
+                serverURL: manifest.serverURL.flatMap(URL.init(string:)),
                 requestedLanguage: manifest.requestedLanguage,
                 cadenceMilliseconds: manifest.cadenceMs,
                 overlapMilliseconds: manifest.overlapMs
@@ -208,8 +207,7 @@ actor TranscriptSessionStore {
                 cadenceMs: configuration.cadenceMilliseconds,
                 overlapMs: configuration.overlapMilliseconds,
                 backend: "whisper.cpp/whisper-server",
-                executablePath: configuration.executableURL.path,
-                modelPath: configuration.modelURL.path,
+                serverURL: configuration.serverURL?.absoluteString,
                 requestedLanguage: configuration.requestedLanguage,
                 detectedLanguage: nil,
                 lifecycle: .preparing,
