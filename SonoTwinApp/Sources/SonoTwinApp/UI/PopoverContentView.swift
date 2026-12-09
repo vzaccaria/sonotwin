@@ -12,6 +12,7 @@ struct PopoverContentView: View {
     // @Bindable connects to an @Observable object.
     // When any @Observable property changes, SwiftUI re-evaluates body.
     @Bindable var state: RecordingState
+    let onOpenSetup: () -> Void
 
     var body: some View {
         // VStack stacks children vertically.
@@ -30,11 +31,18 @@ struct PopoverContentView: View {
 
             Divider()  // Horizontal line separator
 
-            // MARK: Permission Status
-            // Shown only when a permission still needs attention: once both are
-            // granted there is nothing to act on.
+            // MARK: Setup
+            // Shown only when a permission still needs attention; the setup window says what
+            // to do.
             if !permissionsGranted {
-                PermissionStatusView(permissionManager: state.permissionManager)
+                Button {
+                    onOpenSetup()
+                } label: {
+                    Label("Permissions missing: open setup", systemImage: "exclamationmark.triangle.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .controlSize(.large)
+                .tint(.orange)
 
                 Divider()
             }
@@ -97,8 +105,11 @@ struct PopoverContentView: View {
 
                 Spacer()
 
-                // Version number
-                Text("v1.0")
+                Button("Setup…", action: onOpenSetup)
+                    .buttonStyle(.link)
+                    .font(.caption)
+
+                Text("v\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?")")
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }

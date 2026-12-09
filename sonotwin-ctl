@@ -251,6 +251,26 @@ case "$1" in
         format_transcription "$response"
         ;;
 
+    doctor)
+        check_socket
+        response=$(send_command '{"action":"doctor"}')
+        "$PYTHON" -c '
+import json, sys
+data = json.loads(sys.stdin.read())
+marks = {"ok": "✓", "attention": "!", "failed": "✗"}
+for step in data["setup"]["steps"]:
+    print(marks[step["status"]], step["id"] + ":", step["summary"])
+    for line in step["advice"]:
+        print("    " + line)
+' <<< "$response"
+        if [ "$(parse_response "$response" "success")" = "true" ]; then
+            echo "Ready. Open Setup… in the menu bar to run a test recording."
+        else
+            echo "Not ready: open Setup… from the SonoTwin menu bar icon for guided fixes."
+            exit 1
+        fi
+        ;;
+
     *)
         echo "SonoTwin CLI Controller"
         echo ""
@@ -262,6 +282,7 @@ case "$1" in
         echo "                                 Health-check the transcription host"
         echo "  sonotwin-ctl cancel-transcription"
         echo "                                 Drop the untranscribed backlog; keep the transcript so far"
+        echo "  sonotwin-ctl doctor            Check install, permissions and transcription host"
         echo ""
         echo "Start options:"
         echo "  --output, -o FILE       Output WAV path"

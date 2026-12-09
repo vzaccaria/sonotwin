@@ -24,6 +24,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var recordingState: RecordingState?
     private var recordingEngine: RecordingEngine?
     private var socketServer: SocketServer?
+    private var setupWindow: NSWindow?
+    private var setupModel: SetupModel?
 
     // MARK: - NSApplicationDelegate Methods
 
@@ -102,7 +104,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         // This lets us use SwiftUI for our UI while using AppKit for the menu bar.
         // The popover takes the SwiftUI content's own size, so it fits the visible
         // sections (and grows when Details is expanded) with no empty space.
-        let hosting = NSHostingController(rootView: PopoverContentView(state: state))
+        let hosting = NSHostingController(
+            rootView: PopoverContentView(state: state) { [weak self] in self?.openSetup() }
+        )
         hosting.sizingOptions = .preferredContentSize
         popover.contentViewController = hosting
         self.popover = popover
@@ -112,7 +116,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         socketServer = SocketServer(recordingState: state)
         socketServer?.start()
 
-        refreshPermissions()
+        // Open the setup by itself when something keeps SonoTwin from recording.
+        Task { @MainActor [weak self] in
+            await state.permissionManager.refreshPermissions()
+            let permissions = state.permissionManager
+            if permissions.microphonePermission != .authorized
+                || permissions.screenRecordingPermission != .authorized
+                || AppIntegrity.signatureError() != nil {
+                self?.openSetup()
+            }
+        }
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -161,6 +174,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         Task { @MainActor in
             await state.permissionManager.refreshPermissions()
         }
+    }
+
+    /// Shows the setup window, creating it on first use.
+    @MainActor
+    private func openSetup() {
+        guard let state = recordingState else { return }
+        popover?.performClose(nil)
+        if setupWindow == nil {
+            let model = SetupModel(state: state)
+            let window = NSWindow(
+                contentRect: .zero,
+                styleMask: [.titled, .closable],
+                backing: .buffered,
+                defer: false
+            )
+            window.title = "SonoTwin Setup"
+            window.isReleasedWhenClosed = false
+            window.contentViewController = NSHostingController(
+                rootView: SetupView(model: model) { [weak window] in window?.close() }
+            )
+            window.center()
+            setupModel = model
+            setupWindow = window
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        setupWindow?.makeKeyAndOrderFront(nil)
     }
 
     // MARK: - NSPopoverDelegate

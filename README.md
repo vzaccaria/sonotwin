@@ -58,6 +58,16 @@ Privacy grants follow the code signature, not the location: they survive
 rebuilds and `make install` as long as the bundle is signed with the same
 certificate and not edited after signing.
 
+### Setup
+
+SonoTwin opens **SonoTwin Setup** at launch when it cannot record (and from
+**Setup…** in the menu bar popover). Each row turns green by itself and says
+what to do next: allow the microphone, switch on Screen & System Audio
+Recording, relaunch when macOS needs it, reset a permission that is on in
+Settings but still refused, and check the transcription host. A 5-second test
+recording confirms both sources hear audio. `./sonotwin-ctl doctor` prints the
+same checks.
+
 ## CLI Control
 
 While the app is running, use `sonotwin-ctl` from the project root:

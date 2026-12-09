@@ -8,6 +8,7 @@ struct CommandHandler {
         case status
         case checkTranscription
         case cancelTranscription
+        case doctor
     }
 
     struct Command: Codable {
@@ -109,6 +110,9 @@ struct CommandHandler {
         case .cancelTranscription:
             await recordingState.cancelTranscription()
             return encodeResponse(makeResponse(success: true))
+        case .doctor:
+            let diagnosis = await SetupModel.diagnose(state: recordingState)
+            return encode(DoctorResponse(success: diagnosis.isComplete, setup: diagnosis))
         }
     }
 
@@ -258,9 +262,19 @@ struct CommandHandler {
     }
 
     private func encodeResponse(_ response: Response) -> Data {
+        encode(response)
+    }
+
+    private func encode<T: Encodable>(_ value: T) -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return (try? encoder.encode(response)) ?? Data()
+        return (try? encoder.encode(value)) ?? Data()
+    }
+
+    /// `doctor`: the guided setup's checks; `success` is true when all pass.
+    struct DoctorResponse: Codable, Equatable {
+        let success: Bool
+        let setup: SetupDiagnosis
     }
 
     private static func serverStateDescription(

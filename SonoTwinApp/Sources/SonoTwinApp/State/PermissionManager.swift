@@ -79,6 +79,42 @@ final class PermissionManager {
         return screenRecordingPermission == .authorized
     }
 
+    /// Re-reads the grants without ScreenCaptureKit, which can raise a macOS prompt; cheap
+    /// enough to poll every second while the setup window is open. A screen recording grant
+    /// switched on in Settings shows here only after a relaunch.
+    func refreshQuietly() {
+        refreshMicrophonePermission()
+        if screenRecordingProbe.preflight() {
+            screenRecordingPermission = .authorized
+            screenRecordingDiagnostic = nil
+        } else if screenRecordingPermission == .authorized || screenRecordingPermission == .unknown {
+            screenRecordingPermission = .denied
+        }
+    }
+
+    enum Grant: String {
+        case microphone = "Microphone"
+        case screenRecording = "ScreenCapture"
+    }
+
+    /// Forgets SonoTwin's decision for `grant`, so macOS asks again. Fixes a switch that is on
+    /// in Settings but was stored for an older signature of the app.
+    func resetGrant(_ grant: Grant) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+        process.arguments = ["reset", grant.rawValue, Bundle.main.bundleIdentifier ?? "com.sonotwin.app"]
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            throw NSError(domain: "PermissionManager", code: Int(process.terminationStatus),
+                          userInfo: [NSLocalizedDescriptionKey: "tccutil reset \(grant.rawValue) failed"])
+        }
+        switch grant {
+        case .microphone: microphonePermission = .notDetermined
+        case .screenRecording: screenRecordingPermission = .denied
+        }
+    }
+
     func openSystemSettings(for permission: String) {
         let urlString: String
         switch permission {

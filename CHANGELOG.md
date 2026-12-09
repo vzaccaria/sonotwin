@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Added
+
+- **SonoTwin Setup**: a guided window that opens when SonoTwin cannot record
+  and from Setup… in the menu bar. It checks the install and signature, the
+  microphone and system audio permissions and the transcription host, says what
+  to do in which order (switch on, relaunch, reset), turns green by itself, and
+  ends with a 5-second test recording of both sources.
+- `sonotwin-ctl doctor` prints the same checks and exits non-zero when one fails.
+
+### Changed
+
+- The popover replaces the permission dots with a button to the setup, and shows
+  the app's real version.
+
 ## 0.3.1 — 2026-12-09
 
 ### Added
