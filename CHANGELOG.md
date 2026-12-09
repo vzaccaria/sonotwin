@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.1 — 2026-12-09
+
 ### Added
 
 - `make install` puts the signed app in `/Applications` and launches it from
