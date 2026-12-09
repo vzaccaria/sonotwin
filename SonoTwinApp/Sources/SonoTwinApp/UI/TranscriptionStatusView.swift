@@ -48,6 +48,15 @@ struct TranscriptionStatusView: View {
 
                 Spacer()
 
+                if state.canCancelTranscription {
+                    Button {
+                        Task { await state.cancelTranscription() }
+                    } label: {
+                        Label("Cancel", systemImage: "xmark.circle")
+                    }
+                    .help("Drop the chunks not yet transcribed; the transcript keeps what is done")
+                }
+
                 Button {
                     Task { await state.checkTranscriptionServer() }
                 } label: {
@@ -59,7 +68,7 @@ struct TranscriptionStatusView: View {
                     }
                 }
                 .disabled(state.isRecording || state.transcriptionDisplayState == .checking)
-                .help("Start whisper-server and verify its health endpoint")
+                .help("Check that the transcription host answers")
             }
 
             Text(serverTitle)
@@ -123,6 +132,7 @@ struct TranscriptionStatusView: View {
         case .lagging: return "Transcribing — lagging"
         case .draining: return "Finishing transcript…"
         case .complete: return "Transcript complete"
+        case .cancelled: return "Transcription cancelled"
         case .failed: return "Transcription failed"
         }
     }
@@ -144,7 +154,7 @@ struct TranscriptionStatusView: View {
         case .checking, .draining: return .blue
         case .lagging: return .orange
         case .failed: return .red
-        case .disabled, .idle: return .secondary
+        case .disabled, .idle, .cancelled: return .secondary
         }
     }
 

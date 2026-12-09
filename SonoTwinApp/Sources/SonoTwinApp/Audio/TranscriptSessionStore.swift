@@ -6,6 +6,7 @@ actor TranscriptSessionStore {
         case active
         case draining
         case complete
+        case cancelled
         case incomplete
         case failed
     }
@@ -417,8 +418,11 @@ actor TranscriptSessionStore {
         }
     }
 
-    func removeChunksAfterCompletion() throws {
-        guard !configuration.keepChunks, manifest.lifecycle == .complete else { return }
+    /// Deletes the chunk files once nothing will transcribe them again: after completion or
+    /// cancellation.
+    func removeChunks() throws {
+        guard !configuration.keepChunks,
+              manifest.lifecycle == .complete || manifest.lifecycle == .cancelled else { return }
         if FileManager.default.fileExists(atPath: chunksURL.path) {
             try FileManager.default.removeItem(at: chunksURL)
         }

@@ -144,7 +144,7 @@ struct CommandHandlerTests {
         let engineCountsAfterStop = await engine.counts()
         let runtimeCountsAfterStop = await runtime.counts()
         #expect(engineCountsAfterStop == .init(starts: 1, stops: 1))
-        #expect(runtimeCountsAfterStop == .init(starts: 1, begins: 1, finishes: 0))
+        #expect(runtimeCountsAfterStop == .init(starts: 1, begins: 1, finishes: 0, cancels: 0))
 
         let restartData = await CommandHandler(recordingState: state).handle(
             Data(#"{"action":"start","transcription":true}"#.utf8)
@@ -177,6 +177,60 @@ struct CommandHandlerTests {
         #expect(
             defaults.string(forKey: RecordingState.activeTranscriptionBundlePathKey) == nil
         )
+    }
+
+    @Test @MainActor
+    func cancelDropsTheDrainAndIsNotResumedOnNextLaunch() async throws {
+        let defaults = temporaryDefaults()
+        defer { defaults.removePersistentDomain(forName: defaultsSuiteName(defaults)) }
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CommandHandlerCancelTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let pipelines = try SourceTranscriptionPipelines(
+            configuration: .init(
+                rootDirectory: root.appendingPathComponent("chunks"),
+                sources: [.microphone]
+            )
+        )
+        let bundleURL = root.appendingPathComponent("meeting.sonotwin")
+        let runtime = TranscriptionRuntimeStub(
+            pipelines: pipelines,
+            snapshot: .init(
+                state: .draining,
+                serverState: .ready,
+                serverHealthy: true,
+                bundleURL: bundleURL,
+                transcriptURL: bundleURL.appendingPathComponent("transcript.txt"),
+                jsonlURL: bundleURL.appendingPathComponent("transcript.jsonl"),
+                lastCompletedSequence: 7,
+                backlog: 1_873,
+                lagMilliseconds: 600_000,
+                error: nil
+            )
+        )
+        let state = RecordingState(userDefaults: defaults)
+        state.transcriptionEnabled = true
+        state.transcriptionHost = "127.0.0.1:9"
+        state.setRecordingEngine(RecordingEngineStub())
+        state.setTranscriptionRuntime(runtime)
+        try await state.startRecording(outputPath: root.appendingPathComponent("meeting.wav"))
+        await state.stopRecording()
+        #expect(state.canCancelTranscription)
+        #expect(defaults.string(forKey: RecordingState.activeTranscriptionBundlePathKey) == bundleURL.path)
+
+        let data = await CommandHandler(recordingState: state).handle(
+            Data(#"{"action":"cancelTranscription"}"#.utf8)
+        )
+        let response = try JSONDecoder().decode(CommandHandler.Response.self, from: data)
+
+        #expect(response.success)
+        #expect(response.transcription.state == .cancelled)
+        #expect(response.transcription.backlog == 0)
+        #expect((await runtime.counts()).cancels == 1)
+        #expect(!state.canCancelTranscription)
+        #expect(state.canStartRecording)
+        #expect(defaults.string(forKey: RecordingState.activeTranscriptionBundlePathKey) == nil)
+        try await pipelines.finish()
     }
 
     @Test @MainActor
@@ -255,20 +309,22 @@ private actor TranscriptionRuntimeStub: TranscriptionRuntimeProtocol {
         let starts: Int
         let begins: Int
         let finishes: Int
+        let cancels: Int
     }
 
     private let pipelines: SourceTranscriptionPipelines
-    private let drainingSnapshot: TranscriptionRuntime.Snapshot
+    private var current: TranscriptionRuntime.Snapshot
     private var startCount = 0
     private var beginCount = 0
     private var finishCount = 0
+    private var cancelCount = 0
 
     init(
         pipelines: SourceTranscriptionPipelines,
         snapshot: TranscriptionRuntime.Snapshot
     ) {
         self.pipelines = pipelines
-        self.drainingSnapshot = snapshot
+        self.current = snapshot
     }
 
     func checkServer(settings: TranscriptionRuntime.Settings) async throws {}
@@ -286,25 +342,42 @@ private actor TranscriptionRuntimeStub: TranscriptionRuntimeProtocol {
         bundleURL: URL,
         settings: TranscriptionRuntime.Settings
     ) async throws -> TranscriptionRuntime.Snapshot {
-        drainingSnapshot
+        current
     }
 
     func beginFinishingSession() -> TranscriptionRuntime.Snapshot {
         beginCount += 1
-        return drainingSnapshot
+        return current
     }
 
     func finishSession() async {
         finishCount += 1
     }
 
+    func cancelSession() async -> TranscriptionRuntime.Snapshot {
+        cancelCount += 1
+        current = .init(
+            state: .cancelled,
+            serverState: .stopped,
+            serverHealthy: false,
+            bundleURL: current.bundleURL,
+            transcriptURL: current.transcriptURL,
+            jsonlURL: current.jsonlURL,
+            lastCompletedSequence: current.lastCompletedSequence,
+            backlog: 0,
+            lagMilliseconds: current.lagMilliseconds,
+            error: nil
+        )
+        return current
+    }
+
     func snapshot() -> TranscriptionRuntime.Snapshot {
-        drainingSnapshot
+        current
     }
 
     func shutdown() async {}
 
     func counts() -> Counts {
-        Counts(starts: startCount, begins: beginCount, finishes: finishCount)
+        Counts(starts: startCount, begins: beginCount, finishes: finishCount, cancels: cancelCount)
     }
 }

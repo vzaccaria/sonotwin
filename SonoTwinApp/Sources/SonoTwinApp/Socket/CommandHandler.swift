@@ -7,6 +7,7 @@ struct CommandHandler {
         case stop
         case status
         case checkTranscription
+        case cancelTranscription
     }
 
     struct Command: Codable {
@@ -84,6 +85,9 @@ struct CommandHandler {
                     error: healthy ? nil : recordingState.transcriptionError
                 )
             )
+        case .cancelTranscription:
+            await recordingState.cancelTranscription()
+            return encodeResponse(makeResponse(success: true))
         }
     }
 

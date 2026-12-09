@@ -218,6 +218,94 @@ struct TranscriptionRuntimeTests {
     }
 
     @Test
+    func cancelDuringDrainKeepsCommittedTranscriptAndDropsTheBacklog() async throws {
+        guard FileManager.default.isExecutableFile(atPath: "/usr/bin/python3") else { return }
+        let fixture = try FakeWhisperFixture()
+        defer { fixture.remove() }
+        let bundleURL = try await backlogSession(in: fixture, chunkCount: 20)
+
+        let runtime = TranscriptionRuntime()
+        _ = try await runtime.recoverSession(bundleURL: bundleURL, settings: fixture.settings())
+        try await Task.sleep(nanoseconds: 400_000_000)
+        let started = Date()
+        let snapshot = await runtime.cancelSession()
+
+        #expect(Date().timeIntervalSince(started) < 2)
+        #expect(snapshot.state == .cancelled)
+        #expect(snapshot.backlog == 0)
+        let records = try Data(contentsOf: bundleURL.appendingPathComponent("transcript.jsonl"))
+            .split(separator: 0x0A)
+            .map { try JSONDecoder().decode(TranscriptSessionStore.Record.self, from: Data($0)) }
+        #expect(!records.isEmpty)
+        #expect(records.count < 20)
+        #expect(records.map(\.seq) == Array(0..<records.count))
+        #expect(snapshot.lastCompletedSequence == records.count - 1)
+        #expect(fixture.inferenceRequestCount == records.count)
+        #expect(try manifest(of: bundleURL)["lifecycle"] as? String == "cancelled")
+        #expect(!FileManager.default.fileExists(atPath: bundleURL.appendingPathComponent("chunks").path))
+        await runtime.shutdown()
+    }
+
+    @Test
+    func quitStopsWithoutDrainingAndTheNextLaunchResumes() async throws {
+        guard FileManager.default.isExecutableFile(atPath: "/usr/bin/python3") else { return }
+        let fixture = try FakeWhisperFixture()
+        defer { fixture.remove() }
+        let bundleURL = try await backlogSession(in: fixture, chunkCount: 20)
+
+        let quitting = TranscriptionRuntime()
+        _ = try await quitting.recoverSession(bundleURL: bundleURL, settings: fixture.settings())
+        try await Task.sleep(nanoseconds: 400_000_000)
+        let started = Date()
+        await quitting.shutdown()
+        #expect(Date().timeIntervalSince(started) < 2)
+        #expect(try manifest(of: bundleURL)["lifecycle"] as? String == "incomplete")
+        #expect(FileManager.default.fileExists(atPath: bundleURL.appendingPathComponent("chunks").path))
+        #expect(fixture.inferenceRequestCount < 20)
+
+        let relaunched = TranscriptionRuntime()
+        _ = try await relaunched.recoverSession(bundleURL: bundleURL, settings: fixture.settings())
+        await relaunched.finishSession()
+        let snapshot = await relaunched.snapshot()
+        #expect(snapshot.state == .complete)
+        #expect(snapshot.lastCompletedSequence == 19)
+        #expect(fixture.inferenceRequestCount == 20)
+        await relaunched.shutdown()
+    }
+
+    /// An interrupted session with `chunkCount` produced, untranscribed, non-overlapping chunks.
+    private func backlogSession(in fixture: FakeWhisperFixture, chunkCount: Int) async throws -> URL {
+        let bundleURL = fixture.root.appendingPathComponent("backlog.sonotwin")
+        let store = try TranscriptSessionStore(
+            configuration: .init(
+                bundleURL: bundleURL,
+                recordingURL: fixture.root.appendingPathComponent("backlog.wav"),
+                serverURL: fixture.serverURL,
+                requestedLanguage: "auto"
+            )
+        )
+        try await store.setLifecycle(.incomplete, error: "interrupted")
+        for sequence in 0..<chunkCount {
+            _ = try recoveryChunk(
+                bundleURL: bundleURL,
+                source: .system,
+                sequence: sequence,
+                startMilliseconds: Int64(sequence) * 30_000,
+                endMilliseconds: Int64(sequence) * 30_000 + 30_000
+            )
+        }
+        return bundleURL
+    }
+
+    private func manifest(of bundleURL: URL) throws -> [String: Any] {
+        try #require(
+            JSONSerialization.jsonObject(
+                with: Data(contentsOf: bundleURL.appendingPathComponent("session.json"))
+            ) as? [String: Any]
+        )
+    }
+
+    @Test
     func unreachableHostBecomesActionableFailure() async throws {
         let statuses = RuntimeStatusCollector()
         let runtime = TranscriptionRuntime { statuses.record($0) }

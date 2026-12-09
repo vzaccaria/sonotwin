@@ -24,7 +24,7 @@ creates a sibling `<recording>.sonotwin/` session containing `transcript.txt`,
 - **CLI Control** - Control recordings via `sonotwin-ctl` command-line tool
 - **Mixed Recording** - Record system audio, microphone, or both simultaneously
 - **Microphone Selection** - Choose the input device in the popover (persisted; falls back to the system default when it is not connected). The device actually captured is shown while recording and by `sonotwin-ctl status`. Select headsets explicitly: during calls macOS may route them only transiently, leaving the system default on the built-in mic, which is muted with the lid closed
-- **Local Transcription** - Supervises `whisper-server`, keeps microphone and system speech source-tagged, and exposes health, backlog, errors, and copyable output paths
+- **Remote Transcription** - Sends chunks to an always-on `whisper-server` on a Tailscale host, keeps microphone and system speech source-tagged, and exposes host health, backlog, errors, and copyable output paths
 
 ## Build & Run
 
@@ -53,8 +53,8 @@ While the app is running, use `sonotwin-ctl` from the project root:
 # Check status
 ./sonotwin-ctl status
 
-# Start and health-check the configured whisper-server
-./sonotwin-ctl check-transcription
+# Health-check the transcription host (optionally set it first)
+./sonotwin-ctl check-transcription --transcription-host 100.97.172.27
 
 # Start recording
 ./sonotwin-ctl start --output ~/Desktop/recording.wav
@@ -66,6 +66,9 @@ While the app is running, use `sonotwin-ctl` from the project root:
 
 # Stop and finalize the WAV; transcript drain continues in the background
 ./sonotwin-ctl stop
+
+# Drop the untranscribed backlog; the transcript keeps what is already done
+./sonotwin-ctl cancel-transcription
 ```
 
 ## Transcription Host
@@ -199,7 +202,7 @@ SonoTwinApp/Sources/SonoTwinApp/
 **RecordingState** (`@Observable`)
 
 - Holds all UI-visible recording and transcription state
-- Persists audio-source, transcription enablement, server/model path, and language settings
+- Persists audio-source, transcription enablement, transcription host, and language settings
 - Coordinates recording finalization, server health, session output, and background transcript draining
 
 **PermissionManager** (`@Observable`)
@@ -228,7 +231,8 @@ SonoTwinApp/Sources/SonoTwinApp/
 
 **TranscriptionStatusView**
 
-- Enables local transcription with an always-visible Automatic (default), Italian, or English selector and editable server/model paths; Automatic detects every chunk independently and never requests translation
+- Enables transcription with an always-visible Automatic (default), Italian, or English selector and an editable host (`host`, `host:port` or `http://` URL; port defaults to 8178); Automatic detects every chunk independently and never requests translation
+- Offers Cancel while a session is transcribing or draining
 - Shows server health, lifecycle, backlog, lag, last sequence, and actionable errors
 - Provides selectable paths plus Copy and Show in Finder actions for recording and transcript outputs
 
@@ -257,7 +261,7 @@ SonoTwinApp/Sources/SonoTwinApp/
 
 ```json
 // Start recording with transcription
-{"action": "start", "output": "/path/to/file.wav", "systemAudio": true, "microphone": true, "transcription": true, "whisperExecutable": "/path/to/whisper-server", "whisperModel": "/path/to/model.bin", "language": "auto"}
+{"action": "start", "output": "/path/to/file.wav", "systemAudio": true, "microphone": true, "transcription": true, "transcriptionHost": "100.97.172.27", "language": "auto"}
 
 // Stop recording
 {"action": "stop"}
@@ -265,8 +269,11 @@ SonoTwinApp/Sources/SonoTwinApp/
 // Get recording and transcription status
 {"action": "status"}
 
-// Start the configured server and verify /health
-{"action": "checkTranscription"}
+// Set the host (optional) and verify its /health
+{"action": "checkTranscription", "transcriptionHost": "100.97.172.27:8178"}
+
+// Drop the untranscribed backlog of the current or draining session
+{"action": "cancelTranscription"}
 ```
 
 ### Responses
@@ -307,15 +314,18 @@ fills exactly one 30 s Whisper window; transcript lines therefore arrive about
 completed without inference, as if Whisper had returned no text.
 
 During a transcribed session, SonoTwin persists the active bundle path. After
-an unexpected app termination, the next launch reclaims its orphaned server,
-repairs a trailing partial JSONL record, and drains any untranscribed atomic
-chunks before clearing the recovery pointer.
+an unexpected termination or a quit, the next launch repairs a trailing partial
+JSONL record and sends any untranscribed atomic chunks to the host before
+clearing the recovery pointer; quitting never waits for the backlog. A
+cancelled session (`session.json` lifecycle `cancelled`) keeps its transcript up
+to the last completed chunk, deletes its chunks and is never resumed; a
+recording in progress continues without transcription.
 
 ## Key Swift Concepts Used
 
 - **@Observable** (macOS 14+) - Modern observation for SwiftUI
 - **@MainActor** - Ensures UI updates happen on main thread
-- **actor** - Serializes recording, server supervision, inference, and transcript commits without blocking capture callbacks
+- **actor** - Serializes recording, host requests, inference, and transcript commits without blocking capture callbacks
 - **async/await** - Asynchronous permission requests and audio capture
 - **NSLock** - Thread synchronization for audio callbacks
 - **Accelerate/vDSP** - SIMD-optimized audio level calculation

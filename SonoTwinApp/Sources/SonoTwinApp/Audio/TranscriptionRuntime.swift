@@ -18,6 +18,7 @@ actor TranscriptionRuntime {
         case lagging
         case draining
         case complete
+        case cancelled
         case failed
     }
 
@@ -70,6 +71,15 @@ actor TranscriptionRuntime {
     private var jsonlURL: URL?
     private var sessionError: String?
     private var sessionHadFailure = false
+    /// Why the current session stops before its queue is empty, if it does.
+    private var interruption: Interruption?
+
+    private enum Interruption {
+        /// The user dropped the backlog: keep what is transcribed, never resume.
+        case cancel
+        /// The app is quitting: keep the backlog on disk so the next launch resumes it.
+        case quit
+    }
 
     init(onStatusChange: StatusHandler? = nil) {
         self.onStatusChange = onStatusChange
@@ -222,20 +232,51 @@ actor TranscriptionRuntime {
         await drainTask?.value
     }
 
+    /// Drops the chunks not yet transcribed and ends the session as cancelled. The request in
+    /// flight still completes, so the transcript keeps every chunk sent so far.
+    func cancelSession() async -> Snapshot {
+        if workerTask != nil {
+            await interrupt(.cancel)
+        }
+        return makeSnapshot()
+    }
+
+    private func interrupt(_ reason: Interruption) async {
+        interruption = reason
+        _ = beginFinishingSession()
+        let drainTask = sessionDrainTask
+        // Fails queued requests; waits only for the one in flight.
+        await supervisor?.stop()
+        await drainTask?.value
+    }
+
     private func completeFinishingSession(
         queue: TranscriptionEventQueue,
         store: TranscriptSessionStore
     ) async {
         backlog = queue.depth
 
-        if sessionHadFailure || backlog > 0 {
+        if let interruption {
+            self.interruption = nil
+            switch interruption {
+            case .cancel:
+                state = .cancelled
+                sessionError = nil
+                backlog = 0
+                try? await store.setLifecycle(.cancelled)
+                try? await store.removeChunks()
+            case .quit:
+                state = .idle
+                try? await store.setLifecycle(.incomplete, error: "Interrupted when SonoTwin quit")
+            }
+        } else if sessionHadFailure || backlog > 0 {
             state = .failed
             let error = sessionError ?? "Transcription stopped with pending chunks"
             try? await store.setLifecycle(.incomplete, error: error)
         } else {
             state = .complete
             try? await store.setLifecycle(.complete)
-            try? await store.removeChunksAfterCompletion()
+            try? await store.removeChunks()
         }
         await refreshStoreSnapshot(store)
 
@@ -245,15 +286,16 @@ actor TranscriptionRuntime {
         publishSnapshot()
     }
 
+    /// Stops without draining: a session still in progress resumes on the next launch.
     func shutdown() async {
         if workerTask != nil {
-            await finishSession()
+            await interrupt(.quit)
         }
         await supervisor?.stop()
         supervisor = nil
         supervisorSettings = nil
         serverState = .stopped
-        if state != .complete && state != .failed {
+        if state != .complete && state != .failed && state != .cancelled {
             state = .idle
         }
         publishSnapshot()
@@ -331,6 +373,7 @@ actor TranscriptionRuntime {
                 publishSnapshot()
 
             case .chunk(let chunk):
+                guard interruption == nil else { break eventLoop }
                 do {
                     try await store.markProduced(chunk)
                     if !(await store.isTranscribed(chunk)) {

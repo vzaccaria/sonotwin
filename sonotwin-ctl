@@ -208,6 +208,13 @@ case "$1" in
         [ "$success" = "true" ] || exit 1
         ;;
 
+    cancel-transcription)
+        check_socket
+        response=$(send_command '{"action":"cancelTranscription"}')
+        require_response "$response"
+        format_transcription "$response"
+        ;;
+
     *)
         echo "SonoTwin CLI Controller"
         echo ""
@@ -217,6 +224,8 @@ case "$1" in
         echo "  sonotwin-ctl status            Show recording and transcription status"
         echo "  sonotwin-ctl check-transcription [--transcription-host HOST]"
         echo "                                 Health-check the transcription host"
+        echo "  sonotwin-ctl cancel-transcription"
+        echo "                                 Drop the untranscribed backlog; keep the transcript so far"
         echo ""
         echo "Start options:"
         echo "  --output, -o FILE       Output WAV path"

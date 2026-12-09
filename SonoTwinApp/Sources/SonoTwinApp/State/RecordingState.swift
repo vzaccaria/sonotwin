@@ -28,6 +28,7 @@ protocol TranscriptionRuntimeProtocol: Actor {
     ) async throws -> TranscriptionRuntime.Snapshot
     func beginFinishingSession() -> TranscriptionRuntime.Snapshot
     func finishSession() async
+    func cancelSession() async -> TranscriptionRuntime.Snapshot
     func snapshot() -> TranscriptionRuntime.Snapshot
     func shutdown() async
 }
@@ -153,7 +154,8 @@ final class RecordingState {
 
     func updateTranscriptionStatus(_ snapshot: TranscriptionRuntime.Snapshot) {
         transcriptionSnapshot = snapshot
-        if snapshot.state == .complete {
+        // Neither a complete nor a cancelled session is resumed on the next launch.
+        if snapshot.state == .complete || snapshot.state == .cancelled {
             userDefaults.removeObject(forKey: Self.activeTranscriptionBundlePathKey)
         }
     }
@@ -335,6 +337,22 @@ final class RecordingState {
 
     func shutdownTranscription() async {
         await transcriptionRuntime?.shutdown()
+    }
+
+    /// Drops the untranscribed backlog of the current or draining session. A recording in
+    /// progress continues without transcription.
+    func cancelTranscription() async {
+        guard let transcriptionRuntime else { return }
+        sessionTranscriptionActive = false
+        updateTranscriptionStatus(await transcriptionRuntime.cancelSession())
+    }
+
+    /// A session with transcription work still to do: live, lagging or draining.
+    var canCancelTranscription: Bool {
+        switch transcriptionSnapshot.state {
+        case .active, .lagging, .draining: return true
+        default: return false
+        }
     }
 
     // MARK: - Private Helpers

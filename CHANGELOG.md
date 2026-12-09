@@ -15,6 +15,11 @@
   `sonotwin-ctl status`.
 - Choice of the microphone, remembered across launches, with the device in use
   shown in the popover and in `sonotwin-ctl status`.
+- Cancel for a transcription backlog (popover button, `sonotwin-ctl
+  cancel-transcription`): the transcript keeps every chunk already transcribed
+  and the session is not resumed on the next launch.
+- If the transcription host does not answer within 3 s at recording start,
+  SonoTwin records audio only and reports why.
 
 ### Changed
 
@@ -33,7 +38,8 @@
 
 - Stopping a recording no longer waits for the transcription backlog; the
   remaining audio is transcribed afterwards.
-- Transcriptions interrupted by a crash resume on the next launch.
+- Transcriptions interrupted by a crash or a quit resume on the next launch;
+  quitting no longer waits for the transcription backlog.
 - The spoken language is kept instead of being translated to English.
 - Permission status refreshes after granting access in System Settings.
 - A `--duration` limit applies only to the recording it was given for; later
