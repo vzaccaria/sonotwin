@@ -74,7 +74,9 @@ struct CommandHandler {
         case .status:
             return encodeResponse(makeResponse(success: true))
         case .checkTranscription:
-            if let host = command.transcriptionHost, !recordingState.isRecording {
+            if let host = command.transcriptionHost,
+               !recordingState.isRecording,
+               !recordingState.canCancelTranscription {
                 recordingState.transcriptionHost = host
             }
             await recordingState.checkTranscriptionServer()
@@ -99,6 +101,15 @@ struct CommandHandler {
                     success: false,
                     elapsedSeconds: Int(recordingState.elapsedTime),
                     error: "Already recording"
+                )
+            )
+        }
+        // Refuse before touching settings: a start still in progress reads them.
+        guard !recordingState.isStarting, !recordingState.isStopping else {
+            return encodeResponse(
+                makeResponse(
+                    success: false,
+                    error: RecordingEngine.EngineError.alreadyStarted.localizedDescription
                 )
             )
         }

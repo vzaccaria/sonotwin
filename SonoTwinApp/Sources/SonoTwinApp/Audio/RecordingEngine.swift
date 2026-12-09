@@ -93,9 +93,13 @@ actor RecordingEngine {
             )
         } catch {
             // A source that started before the failure must not keep capturing unseen. The
-            // caller finishes the transcription pipelines; the WAV holds no audio yet.
+            // caller finishes the transcription pipelines. Delete the WAV only if this start
+            // created it: the path may name something else that made the writer fail.
+            let createdOutput = writer != nil
             await tearDown(finishPipelines: false)
-            try? FileManager.default.removeItem(at: outputPath)
+            if createdOutput {
+                try? FileManager.default.removeItem(at: outputPath)
+            }
             throw error
         }
     }
