@@ -69,6 +69,20 @@ final class RecordingState {
     /// Why the last recording's WAV stopped being written, if it did.
     private(set) var recordingError: String?
 
+    enum StopReason: String, Codable, Sendable {
+        /// Stop requested from the popover or the socket.
+        case requested
+        /// The `--duration` limit was reached.
+        case duration
+        /// The WAV could not be written (`recordingError` says why).
+        case writeError
+        /// SonoTwin was quitting.
+        case quit
+    }
+
+    /// Why and when the last recording stopped; nil before the first one ends.
+    private(set) var lastStop: (reason: StopReason, at: Date)?
+
     // MARK: - Audio Levels (0.0 to 1.0)
     // These are updated ~30 times per second by the RecordingEngine.
     // SwiftUI views observe these and automatically redraw when they change.
@@ -303,10 +317,11 @@ final class RecordingState {
     }
 
     /// Stop the current recording and finalize the output file.
-    func stopRecording() async {
+    func stopRecording(reason: StopReason = .requested) async {
         guard isRecording, !isStopping else { return }
         isStopping = true
         defer { isStopping = false }
+        lastStop = (reason, Date())
 
         // Invalidate (stop) the timer and release it.
         elapsedTimer?.invalidate()
@@ -338,7 +353,7 @@ final class RecordingState {
     /// The WAV can no longer be written: stop, keeping what is on disk, and say why.
     func recordingWriteFailed(_ message: String) async {
         recordingError = message
-        await stopRecording()
+        await stopRecording(reason: .writeError)
     }
 
     /// Called by RecordingEngine to update audio levels for VU meters.
@@ -397,7 +412,7 @@ final class RecordingState {
         // Auto-stop if a duration limit was set.
         if let duration = duration, elapsedTime >= duration {
             Task {
-                await stopRecording()
+                await stopRecording(reason: .duration)
             }
         }
     }

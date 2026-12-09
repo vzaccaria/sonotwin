@@ -84,6 +84,41 @@ struct CommandHandlerTests {
     }
 
     @Test @MainActor
+    func statusSaysWhyAndWhenTheLastRecordingStopped() async throws {
+        let defaults = temporaryDefaults()
+        defer { defaults.removePersistentDomain(forName: defaultsSuiteName(defaults)) }
+        let output = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CommandHandlerStopReasonTests-\(UUID().uuidString).wav")
+        let state = RecordingState(userDefaults: defaults)
+        state.transcriptionEnabled = false
+        state.setRecordingEngine(RecordingEngineStub())
+        let handler = CommandHandler(recordingState: state)
+
+        let before = try JSONDecoder().decode(
+            CommandHandler.Response.self,
+            from: await handler.handle(Data(#"{"action":"status"}"#.utf8))
+        )
+        #expect(before.stoppedReason == nil)
+
+        let started = Date()
+        _ = await handler.handle(Data(#"{"action":"start","output":"\#(output.path)"}"#.utf8))
+        let recording = try JSONDecoder().decode(
+            CommandHandler.Response.self,
+            from: await handler.handle(Data(#"{"action":"status"}"#.utf8))
+        )
+        #expect(recording.stoppedReason == nil)
+
+        _ = await handler.handle(Data(#"{"action":"stop"}"#.utf8))
+        let stopped = try JSONDecoder().decode(
+            CommandHandler.Response.self,
+            from: await handler.handle(Data(#"{"action":"status"}"#.utf8))
+        )
+        #expect(stopped.stoppedReason == "requested")
+        let stoppedAt = try #require(stopped.stoppedAt.flatMap(ISO8601DateFormatter().date(from:)))
+        #expect(abs(stoppedAt.timeIntervalSince(started)) < 5)
+    }
+
+    @Test @MainActor
     func stopPublishesFinalizedRecordingWhileTranscriptKeepsDraining() async throws {
         let defaults = temporaryDefaults()
         defer { defaults.removePersistentDomain(forName: defaultsSuiteName(defaults)) }

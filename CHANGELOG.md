@@ -12,6 +12,8 @@
   `session.json` (`skippedChunks`).
 - While recording, status and the popover warn when a source has sent no audio
   for 2 s (`stalledSources` in the socket response).
+- Status says why and when the last recording stopped (`stoppedReason`,
+  `stoppedAt`; `Last stop:` in `sonotwin-ctl status`).
 
 ### Changed
 

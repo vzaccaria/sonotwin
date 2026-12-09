@@ -124,7 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         Task { @MainActor in
             if state.isRecording {
-                await state.stopRecording()
+                await state.stopRecording(reason: .quit)
             }
             await state.shutdownTranscription()
             sender.reply(toApplicationShouldTerminate: true)

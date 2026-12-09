@@ -48,6 +48,10 @@ struct CommandHandler {
         let stalledSources: [String]?
         /// Why the current or last recording stopped writing its WAV, if it did.
         let recordingError: String?
+        /// Why the last recording stopped (`requested`, `duration`, `writeError`, `quit`) and
+        /// when (ISO 8601); absent while recording or before the first stop.
+        let stoppedReason: String?
+        let stoppedAt: String?
         let transcription: TranscriptionStatus
     }
 
@@ -216,6 +220,10 @@ struct CommandHandler {
                 ? nil
                 : recordingState.stalledSources.map(\.rawValue).sorted(),
             recordingError: recordingState.recordingError,
+            stoppedReason: recordingState.isRecording ? nil : recordingState.lastStop?.reason.rawValue,
+            stoppedAt: recordingState.isRecording
+                ? nil
+                : recordingState.lastStop.map { ISO8601DateFormatter().string(from: $0.at) },
             transcription: TranscriptionStatus(
                 enabled: recordingState.transcriptionEnabled,
                 state: recordingState.transcriptionDisplayState,

@@ -323,7 +323,11 @@ SonoTwinApp/Sources/SonoTwinApp/
 
 Fields with no value (`error`, paths before a session exists) are omitted.
 While recording, `"stalledSources": ["microphone"]` lists sources that sent no
-audio for 2 s.
+audio for 2 s. When the input device disappears mid-recording (AirPods moving
+to the phone), a mixed recording continues with silence for that source; a
+microphone-only recording stops growing until the device returns. Both show the
+warning. After a recording ends, `"stoppedReason"` (`requested`, `duration`,
+`writeError`, `quit`) and `"stoppedAt"` (ISO 8601) say why and when.
 
 A successful `stop` response has `"recording": false` as soon as the WAV is
 finalized. Its transcription state may remain `"draining"` with a non-zero

@@ -131,6 +131,10 @@ format_status() {
     if [ "$recording_error" != "null" ]; then
         echo "Recording error: $recording_error"
     fi
+    local stopped_reason=$(parse_response "$response" "stoppedReason")
+    if [ "$stopped_reason" != "null" ]; then
+        echo "Last stop: $stopped_reason at $(parse_response "$response" "stoppedAt")"
+    fi
     format_transcription "$response"
 }
 
