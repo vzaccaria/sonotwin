@@ -85,11 +85,6 @@ final class AudioMixer: @unchecked Sendable {
         flushIfReady()
     }
 
-    /// Write audio directly without mixing (for single-source mode).
-    func addAudioDirect(_ buffer: AVAudioPCMBuffer) {
-        writer.appendSamples(buffer)
-    }
-
     // MARK: - Private Methods
 
     /// Convert AVAudioPCMBuffer to flat Float array and append to buffer.

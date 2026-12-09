@@ -128,7 +128,6 @@ struct TranscriptionStatusView: View {
 
     private var statusTitle: String {
         switch state.transcriptionDisplayState {
-        case .disabled: return "Disabled"
         case .idle: return state.transcriptionEnabled ? "Not checked" : "Disabled"
         case .checking: return "Checking server…"
         case .ready: return state.transcriptionEnabled ? "Ready" : "Server ready"
@@ -159,7 +158,7 @@ struct TranscriptionStatusView: View {
         case .checking, .draining: return .blue
         case .lagging, .reconnecting: return .orange
         case .failed: return .red
-        case .disabled, .idle, .cancelled: return .secondary
+        case .idle, .cancelled: return .secondary
         }
     }
 

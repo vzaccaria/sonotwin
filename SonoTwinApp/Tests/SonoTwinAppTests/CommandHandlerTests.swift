@@ -76,11 +76,16 @@ struct CommandHandlerTests {
         let handler = CommandHandler(recordingState: state)
 
         _ = await handler.handle(Data(#"{"action":"start","duration":180,"output":"\#(output.path)"}"#.utf8))
+        let timedDuration = state.duration
         _ = await handler.handle(Data(#"{"action":"stop"}"#.utf8))
+        try? FileManager.default.removeItem(at: output)
         _ = await handler.handle(Data(#"{"action":"start","output":"\#(output.path)"}"#.utf8))
+        let untimedDuration = state.duration
         _ = await handler.handle(Data(#"{"action":"stop"}"#.utf8))
 
-        #expect(await engine.durations() == [180, nil])
+        #expect(timedDuration == 180)
+        #expect(untimedDuration == nil)
+        #expect(await engine.counts().starts == 2)
     }
 
     @Test @MainActor
@@ -311,18 +316,15 @@ private actor RecordingEngineStub: RecordingEngineProtocol {
 
     private var startCount = 0
     private var stopCount = 0
-    private var startDurations: [TimeInterval?] = []
 
     func startRecording(
         to outputURL: URL,
         recordSystemAudio: Bool,
         recordMicrophone: Bool,
         microphoneDeviceID: String?,
-        duration: TimeInterval?,
         transcriptionPipelines: SourceTranscriptionPipelines?
     ) async throws -> String? {
         startCount += 1
-        startDurations.append(duration)
         return nil
     }
 
@@ -332,10 +334,6 @@ private actor RecordingEngineStub: RecordingEngineProtocol {
 
     func counts() -> Counts {
         Counts(starts: startCount, stops: stopCount)
-    }
-
-    func durations() -> [TimeInterval?] {
-        startDurations
     }
 }
 

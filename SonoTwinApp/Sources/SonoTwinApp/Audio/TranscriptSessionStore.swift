@@ -36,7 +36,6 @@ actor TranscriptSessionStore {
         let requestedLanguage: String
         let cadenceMilliseconds: Int64
         let overlapMilliseconds: Int64
-        let keepChunks: Bool
 
         init(
             bundleURL: URL,
@@ -44,8 +43,7 @@ actor TranscriptSessionStore {
             serverURL: URL?,
             requestedLanguage: String,
             cadenceMilliseconds: Int64 = TranscriptionChunkPipeline.defaultCadenceMilliseconds,
-            overlapMilliseconds: Int64 = TranscriptionChunkPipeline.defaultOverlapMilliseconds,
-            keepChunks: Bool = false
+            overlapMilliseconds: Int64 = TranscriptionChunkPipeline.defaultOverlapMilliseconds
         ) {
             self.bundleURL = bundleURL
             self.recordingURL = recordingURL
@@ -53,7 +51,6 @@ actor TranscriptSessionStore {
             self.requestedLanguage = requestedLanguage
             self.cadenceMilliseconds = cadenceMilliseconds
             self.overlapMilliseconds = overlapMilliseconds
-            self.keepChunks = keepChunks
         }
     }
 
@@ -275,7 +272,7 @@ actor TranscriptSessionStore {
             )
         ]
         _ = try append(
-            WhisperServerSupervisor.Inference(
+            WhisperServerClient.Inference(
                 source: chunk.source,
                 chunk: chunk,
                 language: "",
@@ -319,7 +316,7 @@ actor TranscriptSessionStore {
     }
 
     @discardableResult
-    func append(_ inference: WhisperServerSupervisor.Inference) throws -> [Record] {
+    func append(_ inference: WhisperServerClient.Inference) throws -> [Record] {
         let chunk = inference.chunk
         guard !isTranscribed(chunk) else { return [] }
 
@@ -499,15 +496,14 @@ actor TranscriptSessionStore {
     /// Deletes the chunk files once nothing will transcribe them again: after completion or
     /// cancellation.
     func removeChunks() throws {
-        guard !configuration.keepChunks,
-              [.complete, .cancelled, .abandoned].contains(manifest.lifecycle) else { return }
+        guard [.complete, .cancelled, .abandoned].contains(manifest.lifecycle) else { return }
         if FileManager.default.fileExists(atPath: chunksURL.path) {
             try FileManager.default.removeItem(at: chunksURL)
         }
     }
 
     private func candidateSegments(
-        from inference: WhisperServerSupervisor.Inference
+        from inference: WhisperServerClient.Inference
     ) -> [CandidateSegment] {
         if inference.segments.isEmpty {
             let text = inference.text.trimmingCharacters(in: .whitespacesAndNewlines)

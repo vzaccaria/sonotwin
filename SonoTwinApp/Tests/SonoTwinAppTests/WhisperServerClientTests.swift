@@ -3,34 +3,34 @@ import Testing
 @testable import SonoTwinApp
 
 @Suite
-struct WhisperServerSupervisorTests {
+struct WhisperServerClientTests {
     @Test
     func startsSerializesSourceTaggedInferenceAndStops() async throws {
         guard FileManager.default.isExecutableFile(atPath: "/usr/bin/python3") else { return }
         let fixture = try FakeWhisperFixture()
         defer { fixture.remove() }
 
-        let states = SupervisorStateCollector()
-        let supervisor = try WhisperServerSupervisor(
+        let states = ClientStateCollector()
+        let client = try WhisperServerClient(
             configuration: fixture.configuration(),
             onStateChange: { states.record($0.state) }
         )
 
-        try await supervisor.start()
-        let ready = await supervisor.snapshot()
+        try await client.start()
+        let ready = await client.snapshot()
         #expect(ready.state == .ready)
         #expect(ready.serverURL == fixture.serverURL)
 
-        let silent = try await supervisor.transcribe(
+        let silent = try await client.transcribe(
             fixture.request(named: "silent.wav", source: .system, sequence: 0)
         )
         #expect(silent.text.isEmpty)
-        #expect((await supervisor.snapshot()).resolvedLanguage == nil)
+        #expect((await client.snapshot()).resolvedLanguage == nil)
 
-        async let microphone = supervisor.transcribe(
+        async let microphone = client.transcribe(
             fixture.request(named: "microphone.wav", source: .microphone, sequence: 1)
         )
-        async let system = supervisor.transcribe(
+        async let system = client.transcribe(
             fixture.request(named: "system.wav", source: .system, sequence: 2)
         )
         let results = try await [microphone, system]
@@ -40,24 +40,24 @@ struct WhisperServerSupervisorTests {
         #expect(results.allSatisfy { $0.language == "italian" })
         #expect(results.allSatisfy { $0.segments == [.init(startSeconds: 0, endSeconds: 1, text: "prova")] })
 
-        let afterInference = await supervisor.snapshot()
+        let afterInference = await client.snapshot()
         #expect(afterInference.state == .ready)
         #expect(afterInference.resolvedLanguage == "italian")
         #expect(afterInference.queuedRequestCount == 0)
 
         let partialRequest = fixture.request(named: "partial.part", source: .microphone, sequence: 3)
         do {
-            _ = try await supervisor.transcribe(partialRequest)
+            _ = try await client.transcribe(partialRequest)
             Issue.record("a partial chunk must not be submitted")
         } catch {
             #expect(
-                (error as? WhisperServerSupervisor.SupervisorError)
+                (error as? WhisperServerClient.ClientError)
                     == .invalidChunk(partialRequest.url.path)
             )
         }
 
-        await supervisor.stop()
-        #expect((await supervisor.snapshot()).state == .stopped)
+        await client.stop()
+        #expect((await client.snapshot()).state == .stopped)
         #expect(states.contains(.starting))
         #expect(states.contains(.ready))
         #expect(states.contains(.stopping))
@@ -71,48 +71,48 @@ struct WhisperServerSupervisorTests {
         let fixture = try FakeWhisperFixture()
         defer { fixture.remove() }
 
-        let supervisor = try WhisperServerSupervisor(
+        let client = try WhisperServerClient(
             configuration: fixture.configuration(requestedLanguage: "it")
         )
-        try await supervisor.start()
-        let italian = try await supervisor.transcribe(
+        try await client.start()
+        let italian = try await client.transcribe(
             fixture.request(named: "italian.wav", source: .microphone, sequence: 0)
         )
         #expect(italian.language == "italian")
         #expect(italian.text == "active=1")
 
         do {
-            _ = try await supervisor.transcribe(
+            _ = try await client.transcribe(
                 fixture.request(named: "translated.wav", source: .microphone, sequence: 1)
             )
             Issue.record("a translated response must never be accepted as transcription")
         } catch {
             #expect(
-                (error as? WhisperServerSupervisor.SupervisorError)
+                (error as? WhisperServerClient.ClientError)
                     == .unexpectedTask("translate")
             )
         }
         #expect(fixture.requestedLanguages == ["it", "it"])
-        await supervisor.stop()
+        await client.stop()
     }
 
     @Test
     func reportsUnreachableHost() async throws {
         let closedPort = try #require(URL(string: "http://127.0.0.1:9"))
-        let supervisor = try WhisperServerSupervisor(
+        let client = try WhisperServerClient(
             configuration: .init(serverURL: closedPort, startupTimeout: 0.3)
         )
 
         do {
-            try await supervisor.start()
+            try await client.start()
             Issue.record("an unreachable host must fail startup")
         } catch {
             #expect(
-                (error as? WhisperServerSupervisor.SupervisorError)
+                (error as? WhisperServerClient.ClientError)
                     == .startupTimedOut(closedPort, 0.3)
             )
         }
-        #expect(isFailed((await supervisor.snapshot()).state))
+        #expect(isFailed((await client.snapshot()).state))
     }
 
     @Test
@@ -121,19 +121,19 @@ struct WhisperServerSupervisorTests {
         let fixture = try FakeWhisperFixture(neverReady: true)
         defer { fixture.remove() }
 
-        let supervisor = try WhisperServerSupervisor(
+        let client = try WhisperServerClient(
             configuration: fixture.configuration(startupTimeout: 0.3)
         )
         do {
-            try await supervisor.start()
+            try await client.start()
             Issue.record("a server that never becomes healthy must time out")
         } catch {
             #expect(
-                (error as? WhisperServerSupervisor.SupervisorError)
+                (error as? WhisperServerClient.ClientError)
                     == .startupTimedOut(fixture.serverURL, 0.3)
             )
         }
-        #expect(isFailed((await supervisor.snapshot()).state))
+        #expect(isFailed((await client.snapshot()).state))
     }
 
     @Test
@@ -142,26 +142,26 @@ struct WhisperServerSupervisorTests {
         let fixture = try FakeWhisperFixture()
         defer { fixture.remove() }
 
-        let supervisor = try WhisperServerSupervisor(configuration: fixture.configuration())
-        try await supervisor.start()
+        let client = try WhisperServerClient(configuration: fixture.configuration())
+        try await client.start()
 
         do {
-            _ = try await supervisor.transcribe(
+            _ = try await client.transcribe(
                 fixture.request(named: "crash.wav", source: .system, sequence: 0)
             )
             Issue.record("a lost connection must fail inference")
         } catch {
-            #expect(error is WhisperServerSupervisor.SupervisorError)
+            #expect(error is WhisperServerClient.ClientError)
         }
-        #expect(isFailed((await supervisor.snapshot()).state))
+        #expect(isFailed((await client.snapshot()).state))
 
         do {
-            _ = try await supervisor.transcribe(
+            _ = try await client.transcribe(
                 fixture.request(named: "after.wav", source: .system, sequence: 1)
             )
             Issue.record("a failed host must reject further chunks until restarted")
         } catch {}
-        await supervisor.stop()
+        await client.stop()
     }
 
     @Test(arguments: [
@@ -183,24 +183,24 @@ struct WhisperServerSupervisorTests {
         ("https://whisper.example.com", "https://whisper.example.com:8178")
     ] as [(String, String?)])
     func resolvesServerURLFromHost(host: String, expected: String?) {
-        #expect(WhisperServerSupervisor.serverURL(forHost: host)?.absoluteString == expected)
+        #expect(WhisperServerClient.serverURL(forHost: host)?.absoluteString == expected)
     }
 
     @Test
     func integratesWithConfiguredWhisperServer() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let host = environment["WHISPER_SERVER_URL"],
-              let serverURL = WhisperServerSupervisor.serverURL(forHost: host),
+              let serverURL = WhisperServerClient.serverURL(forHost: host),
               let wavPath = environment["WHISPER_TEST_WAV"] else {
             return
         }
         let requestedLanguage = environment["WHISPER_TEST_LANGUAGE"] ?? "auto"
 
-        let supervisor = try WhisperServerSupervisor(
+        let client = try WhisperServerClient(
             configuration: .init(serverURL: serverURL, requestedLanguage: requestedLanguage)
         )
-        try await supervisor.start()
-        let inference = try await supervisor.transcribe(
+        try await client.start()
+        let inference = try await client.transcribe(
             .init(
                 source: .microphone,
                 sequence: 0,
@@ -219,27 +219,27 @@ struct WhisperServerSupervisorTests {
             #expect(inference.language.caseInsensitiveCompare(expectedLanguage) == .orderedSame)
         }
         #expect(!inference.segments.isEmpty)
-        await supervisor.stop()
-        #expect((await supervisor.snapshot()).state == .stopped)
+        await client.stop()
+        #expect((await client.snapshot()).state == .stopped)
     }
 
-    private func isFailed(_ state: WhisperServerSupervisor.State) -> Bool {
+    private func isFailed(_ state: WhisperServerClient.State) -> Bool {
         if case .failed = state { return true }
         return false
     }
 }
 
-private final class SupervisorStateCollector: @unchecked Sendable {
+private final class ClientStateCollector: @unchecked Sendable {
     private let lock = NSLock()
-    private var states: [WhisperServerSupervisor.State] = []
+    private var states: [WhisperServerClient.State] = []
 
-    func record(_ state: WhisperServerSupervisor.State) {
+    func record(_ state: WhisperServerClient.State) {
         lock.lock()
         states.append(state)
         lock.unlock()
     }
 
-    func contains(_ state: WhisperServerSupervisor.State) -> Bool {
+    func contains(_ state: WhisperServerClient.State) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         return states.contains(state)
@@ -286,7 +286,7 @@ struct FakeWhisperFixture {
     func configuration(
         startupTimeout: TimeInterval = 2,
         requestedLanguage: String = "auto"
-    ) -> WhisperServerSupervisor.Configuration {
+    ) -> WhisperServerClient.Configuration {
         .init(
             serverURL: serverURL,
             requestedLanguage: requestedLanguage,

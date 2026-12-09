@@ -3,7 +3,7 @@ import Foundation
 /// Client of the always-on whisper-server on the transcription host (see
 /// `remote/sonotwin-whisper`). It checks `/health`, serializes `/inference` requests and
 /// tracks whether the host is usable; it never starts or stops the server itself.
-actor WhisperServerSupervisor {
+actor WhisperServerClient {
     /// Port `remote/sonotwin-whisper` binds by default; used when the host has no port.
     static let defaultPort = 8178
 
@@ -58,7 +58,7 @@ actor WhisperServerSupervisor {
         let segments: [Segment]
     }
 
-    enum SupervisorError: Error, Equatable, LocalizedError {
+    enum ClientError: Error, Equatable, LocalizedError {
         case invalidConfiguration(String)
         case unavailableState(String)
         case startupTimedOut(URL, TimeInterval)
@@ -169,10 +169,10 @@ actor WhisperServerSupervisor {
 
     init(configuration: Configuration, onStateChange: StateHandler? = nil) throws {
         guard !configuration.requestedLanguage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw SupervisorError.invalidConfiguration("requestedLanguage must not be empty")
+            throw ClientError.invalidConfiguration("requestedLanguage must not be empty")
         }
         guard configuration.startupTimeout > 0, configuration.requestTimeout > 0 else {
-            throw SupervisorError.invalidConfiguration("timeouts must be positive")
+            throw ClientError.invalidConfiguration("timeouts must be positive")
         }
 
         let sessionConfiguration = URLSessionConfiguration.ephemeral
@@ -188,13 +188,13 @@ actor WhisperServerSupervisor {
     /// Waits until the host answers `/health`.
     func start() async throws {
         guard drainTask == nil else {
-            throw SupervisorError.unavailableState("finishing queued inference")
+            throw ClientError.unavailableState("finishing queued inference")
         }
         switch state {
         case .idle, .stopped, .failed:
             break
         default:
-            throw SupervisorError.unavailableState(stateDescription)
+            throw ClientError.unavailableState(stateDescription)
         }
 
         resolvedLanguage = nil
@@ -203,20 +203,20 @@ actor WhisperServerSupervisor {
             try await waitUntilReady()
             transition(to: .ready)
         } catch {
-            let supervisorError = error as? SupervisorError
+            let clientError = error as? ClientError
                 ?? .requestFailed(error.localizedDescription)
-            transition(to: .failed(supervisorError.localizedDescription))
-            throw supervisorError
+            transition(to: .failed(clientError.localizedDescription))
+            throw clientError
         }
     }
 
     func transcribe(_ chunk: TranscriptionChunkPipeline.Chunk) async throws -> Inference {
         guard case .ready = state else {
-            throw SupervisorError.unavailableState(stateDescription)
+            throw ClientError.unavailableState(stateDescription)
         }
         guard chunk.url.pathExtension.lowercased() == "wav",
               FileManager.default.isReadableFile(atPath: chunk.url.path) else {
-            throw SupervisorError.invalidChunk(chunk.url.path)
+            throw ClientError.invalidChunk(chunk.url.path)
         }
 
         return try await withCheckedThrowingContinuation { continuation in
@@ -296,14 +296,14 @@ actor WhisperServerSupervisor {
             } catch let error as URLError
                 where error.code == .appTransportSecurityRequiresSecureConnection {
                 // A policy refusal never resolves by waiting.
-                throw SupervisorError.requestFailed(error.localizedDescription)
+                throw ClientError.requestFailed(error.localizedDescription)
             } catch {
                 // Host down, restarting or still loading the model: retry until the deadline.
             }
             try await Task.sleep(nanoseconds: 200_000_000)
         }
 
-        throw SupervisorError.startupTimedOut(configuration.serverURL, configuration.startupTimeout)
+        throw ClientError.startupTimedOut(configuration.serverURL, configuration.startupTimeout)
     }
 
     private func drainInferenceQueue() async {
@@ -324,7 +324,7 @@ actor WhisperServerSupervisor {
                 pending.continuation.resume(throwing: error)
                 if case .failed = state {
                     failQueuedInferences(
-                        with: error as? SupervisorError
+                        with: error as? ClientError
                             ?? .requestFailed(error.localizedDescription)
                     )
                     break
@@ -345,7 +345,7 @@ actor WhisperServerSupervisor {
         do {
             audio = try Data(contentsOf: chunk.url)
         } catch {
-            throw SupervisorError.invalidChunk(chunk.url.path)
+            throw ClientError.invalidChunk(chunk.url.path)
         }
 
         let body = Self.multipartBody(
@@ -373,28 +373,28 @@ actor WhisperServerSupervisor {
         do {
             (responseData, response) = try await urlSession.data(for: urlRequest)
         } catch {
-            let supervisorError = SupervisorError.requestFailed(error.localizedDescription)
-            transition(to: .failed(supervisorError.localizedDescription))
-            throw supervisorError
+            let clientError = ClientError.requestFailed(error.localizedDescription)
+            transition(to: .failed(clientError.localizedDescription))
+            throw clientError
         }
 
         guard let httpResponse = response as? HTTPURLResponse else {
-            throw SupervisorError.malformedResponse("missing HTTP response")
+            throw ClientError.malformedResponse("missing HTTP response")
         }
         guard (200..<300).contains(httpResponse.statusCode) else {
             let body = String(decoding: responseData.prefix(1_024), as: UTF8.self)
-            throw SupervisorError.invalidResponse(httpResponse.statusCode, body)
+            throw ClientError.invalidResponse(httpResponse.statusCode, body)
         }
 
         let serverResponse: ServerResponse
         do {
             serverResponse = try JSONDecoder().decode(ServerResponse.self, from: responseData)
         } catch {
-            throw SupervisorError.malformedResponse(error.localizedDescription)
+            throw ClientError.malformedResponse(error.localizedDescription)
         }
 
         if let task = serverResponse.task?.lowercased(), task != "transcribe" {
-            throw SupervisorError.unexpectedTask(task)
+            throw ClientError.unexpectedTask(task)
         }
 
         let normalizedText = serverResponse.text
@@ -426,7 +426,7 @@ actor WhisperServerSupervisor {
         )
     }
 
-    private func failQueuedInferences(with error: SupervisorError) {
+    private func failQueuedInferences(with error: ClientError) {
         guard inferenceHead < pendingInferences.count else { return }
         for index in inferenceHead..<pendingInferences.count {
             pendingInferences[index].continuation.resume(throwing: error)

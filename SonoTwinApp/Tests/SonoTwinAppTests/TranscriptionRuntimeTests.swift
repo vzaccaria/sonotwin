@@ -438,7 +438,7 @@ struct TranscriptionRuntimeTests {
             Issue.record("an unreachable host must fail")
         } catch {
             #expect(
-                error as? WhisperServerSupervisor.SupervisorError
+                error as? WhisperServerClient.ClientError
                     == .startupTimedOut(closedPort, 0.3)
             )
         }
@@ -495,7 +495,7 @@ struct TranscriptionRuntimeTests {
     func checksConfiguredRealServerHealth() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let host = environment["WHISPER_SERVER_URL"],
-              let serverURL = WhisperServerSupervisor.serverURL(forHost: host) else {
+              let serverURL = WhisperServerClient.serverURL(forHost: host) else {
             return
         }
 

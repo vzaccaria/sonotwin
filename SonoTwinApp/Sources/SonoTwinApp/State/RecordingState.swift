@@ -7,7 +7,6 @@ protocol RecordingEngineProtocol: Actor {
         recordSystemAudio: Bool,
         recordMicrophone: Bool,
         microphoneDeviceID: String?,
-        duration: TimeInterval?,
         transcriptionPipelines: SourceTranscriptionPipelines?
     ) async throws -> String?
     func stopRecording() async
@@ -289,7 +288,6 @@ final class RecordingState {
                 recordSystemAudio: recordSystemAudio,
                 recordMicrophone: recordMicrophone,
                 microphoneDeviceID: microphoneDeviceID.isEmpty ? nil : microphoneDeviceID,
-                duration: duration,
                 transcriptionPipelines: transcriptionPipelines
             )
         } catch {
@@ -423,7 +421,7 @@ final class RecordingState {
         guard !host.isEmpty else {
             throw TranscriptionConfigurationError.missingHost
         }
-        guard let serverURL = WhisperServerSupervisor.serverURL(forHost: host) else {
+        guard let serverURL = WhisperServerClient.serverURL(forHost: host) else {
             throw TranscriptionConfigurationError.invalidHost(host)
         }
         guard !language.isEmpty else {

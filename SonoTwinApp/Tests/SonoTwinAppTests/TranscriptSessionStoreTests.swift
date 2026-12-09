@@ -257,8 +257,8 @@ struct TranscriptSessionStoreTests {
     private func inference(
         chunk: TranscriptionChunkPipeline.Chunk,
         text: String,
-        segments: [WhisperServerSupervisor.Segment] = []
-    ) -> WhisperServerSupervisor.Inference {
+        segments: [WhisperServerClient.Segment] = []
+    ) -> WhisperServerClient.Inference {
         .init(
             source: chunk.source,
             chunk: chunk,

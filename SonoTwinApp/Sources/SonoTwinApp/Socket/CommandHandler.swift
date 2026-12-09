@@ -248,7 +248,7 @@ struct CommandHandler {
     }
 
     private static func serverStateDescription(
-        _ state: WhisperServerSupervisor.State
+        _ state: WhisperServerClient.State
     ) -> String {
         switch state {
         case .idle: return "idle"

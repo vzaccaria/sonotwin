@@ -10,7 +10,6 @@ actor TranscriptionRuntime {
     }
 
     enum State: String, Codable, Sendable {
-        case disabled
         case idle
         case checking
         case ready
@@ -26,7 +25,7 @@ actor TranscriptionRuntime {
 
     struct Snapshot: Equatable, Sendable {
         let state: State
-        let serverState: WhisperServerSupervisor.State
+        let serverState: WhisperServerClient.State
         let serverHealthy: Bool
         let bundleURL: URL?
         let transcriptURL: URL?
@@ -56,10 +55,10 @@ actor TranscriptionRuntime {
     private static let laggingThresholdMilliseconds = 2 * TranscriptionChunkPipeline.defaultCadenceMilliseconds
 
     private let onStatusChange: StatusHandler?
-    private var supervisor: WhisperServerSupervisor?
-    private var supervisorSettings: Settings?
-    private var supervisorGeneration = UUID()
-    private var serverState = WhisperServerSupervisor.State.idle
+    private var client: WhisperServerClient?
+    private var clientSettings: Settings?
+    private var clientGeneration = UUID()
+    private var serverState = WhisperServerClient.State.idle
     private var state = State.idle
     private var store: TranscriptSessionStore?
     private var queue: TranscriptionEventQueue?
@@ -138,7 +137,7 @@ actor TranscriptionRuntime {
         lagMilliseconds = 0
 
         try await ensureServer(settings: settings)
-        guard let supervisor else {
+        guard let client else {
             throw RuntimeError.serverUnavailable
         }
 
@@ -180,7 +179,7 @@ actor TranscriptionRuntime {
         self.sessionFinishing = false
         self.state = .active
         self.workerTask = Task { [weak self, stream = queue.stream] in
-            await self?.consume(stream, store: store, supervisor: supervisor, queue: queue)
+            await self?.consume(stream, store: store, client: client, queue: queue)
         }
         publishSnapshot()
         return sourcePipelines
@@ -206,7 +205,7 @@ actor TranscriptionRuntime {
             startupTimeout: settings.startupTimeout
         )
         try await ensureServer(settings: sessionSettings)
-        guard let supervisor else {
+        guard let client else {
             throw RuntimeError.serverUnavailable
         }
 
@@ -227,7 +226,7 @@ actor TranscriptionRuntime {
         self.sessionFinishing = false
         self.state = .active
         self.workerTask = Task { [weak self, stream = queue.stream] in
-            await self?.consume(stream, store: store, supervisor: supervisor, queue: queue)
+            await self?.consume(stream, store: store, client: client, queue: queue)
         }
         for chunk in pendingChunks {
             queue.yield(.chunk(chunk))
@@ -282,7 +281,7 @@ actor TranscriptionRuntime {
         _ = beginFinishingSession()
         let drainTask = sessionDrainTask
         // Fails queued requests; waits only for the one in flight.
-        await supervisor?.stop()
+        await client?.stop()
         await drainTask?.value
     }
 
@@ -327,9 +326,9 @@ actor TranscriptionRuntime {
         if workerTask != nil {
             await interrupt(.quit)
         }
-        await supervisor?.stop()
-        supervisor = nil
-        supervisorSettings = nil
+        await client?.stop()
+        client = nil
+        clientSettings = nil
         serverState = .stopped
         if state != .complete && state != .failed && state != .cancelled {
             state = .idle
@@ -348,24 +347,24 @@ actor TranscriptionRuntime {
             throw RuntimeError.invalidLanguage
         }
 
-        if supervisorSettings == settings, let supervisor,
-           case .ready = await supervisor.snapshot().state {
+        if clientSettings == settings, let client,
+           case .ready = await client.snapshot().state {
             serverState = .ready
             return
         }
 
-        if let supervisor {
-            await supervisor.stop()
+        if let client {
+            await client.stop()
         }
         let generation = UUID()
-        supervisorGeneration = generation
+        clientGeneration = generation
 
         state = .checking
         sessionError = nil
         publishSnapshot()
 
         do {
-            let newSupervisor = try WhisperServerSupervisor(
+            let newClient = try WhisperServerClient(
                 configuration: .init(
                     serverURL: settings.serverURL,
                     requestedLanguage: normalizedLanguage,
@@ -380,9 +379,9 @@ actor TranscriptionRuntime {
                     }
                 }
             )
-            supervisor = newSupervisor
-            supervisorSettings = settings
-            try await newSupervisor.start()
+            client = newClient
+            clientSettings = settings
+            try await newClient.start()
             serverState = .ready
         } catch {
             state = .failed
@@ -396,7 +395,7 @@ actor TranscriptionRuntime {
     private func consume(
         _ stream: AsyncStream<TranscriptionEventQueue.Event>,
         store: TranscriptSessionStore,
-        supervisor: WhisperServerSupervisor,
+        client: WhisperServerClient,
         queue: TranscriptionEventQueue
     ) async {
         eventLoop: for await event in stream {
@@ -413,7 +412,7 @@ actor TranscriptionRuntime {
                 do {
                     try await store.markProduced(chunk)
                     if !(await store.isTranscribed(chunk)) {
-                        switch await transcribeWithRetry(chunk, supervisor: supervisor) {
+                        switch await transcribeWithRetry(chunk, client: client) {
                         case .transcribed(let inference):
                             _ = try await store.append(inference)
                         case .rejected(let reason):
@@ -445,7 +444,7 @@ actor TranscriptionRuntime {
     }
 
     private enum ChunkOutcome {
-        case transcribed(WhisperServerSupervisor.Inference)
+        case transcribed(WhisperServerClient.Inference)
         /// The host answered but kept refusing this chunk.
         case rejected(String)
         case interrupted
@@ -458,7 +457,7 @@ actor TranscriptionRuntime {
     /// `/health`, for as long as the recording runs.
     private func transcribeWithRetry(
         _ chunk: TranscriptionChunkPipeline.Chunk,
-        supervisor: WhisperServerSupervisor
+        client: WhisperServerClient
     ) async -> ChunkOutcome {
         if chunk.isSilent {
             return .transcribed(Self.emptyInference(for: chunk))
@@ -469,10 +468,10 @@ actor TranscriptionRuntime {
         var rejections = 0
         while interruption == nil {
             do {
-                if case .ready = await supervisor.snapshot().state {} else {
-                    try await supervisor.start()
+                if case .ready = await client.snapshot().state {} else {
+                    try await client.start()
                 }
-                let inference = try await supervisor.transcribe(chunk)
+                let inference = try await client.transcribe(chunk)
                 serverState = .ready
                 if state == .reconnecting {
                     state = sessionFinishing ? .draining : .active
@@ -482,7 +481,7 @@ actor TranscriptionRuntime {
                 return .transcribed(inference)
             } catch {
                 guard interruption == nil else { return .interrupted }
-                serverState = await supervisor.snapshot().state
+                serverState = await client.snapshot().state
                 let message = error.localizedDescription
                 if Self.isTransient(error) {
                     let since = failingSince ?? Date()
@@ -511,7 +510,7 @@ actor TranscriptionRuntime {
     /// Network errors, timeouts and server-side errors clear up on their own; a 4xx or a reply
     /// that does not parse will not.
     private static func isTransient(_ error: Error) -> Bool {
-        switch error as? WhisperServerSupervisor.SupervisorError {
+        switch error as? WhisperServerClient.ClientError {
         case .requestFailed, .startupTimedOut, .unavailableState, .stopped:
             return true
         case .invalidResponse(let status, _):
@@ -532,10 +531,10 @@ actor TranscriptionRuntime {
     }
 
     private func receiveServerSnapshot(
-        _ snapshot: WhisperServerSupervisor.Snapshot,
+        _ snapshot: WhisperServerClient.Snapshot,
         generation: UUID
     ) {
-        guard generation == supervisorGeneration else { return }
+        guard generation == clientGeneration else { return }
         // Snapshots arrive through unordered tasks; a `.starting` after this generation already
         // finished starting is stale.
         switch (serverState, snapshot.state) {
@@ -578,8 +577,8 @@ actor TranscriptionRuntime {
     /// A silent chunk completes like an inference that recognized no speech.
     private static func emptyInference(
         for chunk: TranscriptionChunkPipeline.Chunk
-    ) -> WhisperServerSupervisor.Inference {
-        WhisperServerSupervisor.Inference(
+    ) -> WhisperServerClient.Inference {
+        WhisperServerClient.Inference(
             source: chunk.source,
             chunk: chunk,
             language: "",

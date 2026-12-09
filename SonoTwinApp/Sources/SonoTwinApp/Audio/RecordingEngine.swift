@@ -98,7 +98,6 @@ actor RecordingEngine {
     ///   - recordSystemAudio: Whether to capture system audio
     ///   - recordMicrophone: Whether to capture microphone
     ///   - microphoneDeviceID: Input device to capture (nil = system default)
-    ///   - duration: Optional auto-stop duration (nil = manual stop)
     /// - Returns: Name of the microphone actually captured, nil when not recording it
     @discardableResult
     func startRecording(
@@ -106,7 +105,6 @@ actor RecordingEngine {
         recordSystemAudio: Bool,
         recordMicrophone: Bool,
         microphoneDeviceID: String?,
-        duration: TimeInterval?,
         transcriptionPipelines: SourceTranscriptionPipelines?
     ) async throws -> String? {
         guard !isRecording, !isStarting else { throw EngineError.alreadyStarted }
