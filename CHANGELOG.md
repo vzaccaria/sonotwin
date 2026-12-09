@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.0 — 2026-12-09
+
 ### Added
 
 - Live transcription rides out a transcription host that stops answering:
