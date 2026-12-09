@@ -147,6 +147,7 @@ actor TranscriptionRuntime {
         lastCompletedSequence = nil
         backlog = 0
         lagMilliseconds = 0
+        skippedChunks = 0
 
         try await ensureServer(settings: settings)
         guard let client else {
@@ -247,6 +248,7 @@ actor TranscriptionRuntime {
         self.backlog = pendingChunks.count
         self.lagMilliseconds = storeSnapshot.lagMilliseconds
         self.lastCompletedSequence = storeSnapshot.lastSequence
+        self.skippedChunks = storeSnapshot.skippedChunkCount
         self.sessionError = nil
         self.sessionHadFailure = false
         self.sessionFinishing = false

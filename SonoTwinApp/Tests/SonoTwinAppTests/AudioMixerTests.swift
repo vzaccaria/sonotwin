@@ -82,6 +82,92 @@ struct AudioMixerTests {
         #expect(abs(try audioSeconds(in: url, finalizing: nil) - 5) < 0.001)
     }
 
+    @Test
+    func sourcesThatStartAtDifferentMomentsShareTheCaptureClock() throws {
+        let url = temporaryWAV()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let writer = try WAVWriter(outputPath: url)
+        let mixer = AudioMixer(writer: writer, maxLagSeconds: 1)
+
+        // The microphone's first sample is captured 300 ms after the system's.
+        for index in 0..<20 {
+            mixer.addSystemAudio(try tone(seconds: 0.1, level: 0.1), startFrame: index * 4_800)
+            if index >= 3 {
+                mixer.addMicAudio(try tone(seconds: 0.1, level: 0.4), startFrame: index * 4_800)
+            }
+        }
+        mixer.flush()
+        try writer.finalize()
+
+        #expect(abs(try mixedLevel(in: url, atSeconds: 0.29) - 0.05) < 0.005)
+        #expect(abs(try mixedLevel(in: url, atSeconds: 0.31) - 0.25) < 0.005)
+        #expect(abs(try audioSeconds(in: url, finalizing: nil) - 2) < 0.001)
+    }
+
+    @Test
+    func returningAudioOlderThanTheWrittenSilenceDropsOnlyTheOverlap() throws {
+        let url = temporaryWAV()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let writer = try WAVWriter(outputPath: url)
+        let mixer = AudioMixer(writer: writer, maxLagSeconds: 1)
+
+        for index in 0..<10 {
+            mixer.addSystemAudio(try tone(seconds: 0.1, level: 0.1), startFrame: index * 4_800)
+            mixer.addMicAudio(try tone(seconds: 0.1, level: 0.1), startFrame: index * 4_800)
+        }
+        for index in 10..<40 {
+            mixer.addSystemAudio(try tone(seconds: 0.1, level: 0.1), startFrame: index * 4_800)
+        }
+        // The microphone's queue resumes with audio from 3.6 s, older than the silence already
+        // written for it up to 3.75 s.
+        for index in 36..<50 {
+            mixer.addMicAudio(try tone(seconds: 0.1, level: 0.4), startFrame: index * 4_800)
+            if index >= 40 {
+                mixer.addSystemAudio(try tone(seconds: 0.1, level: 0.1), startFrame: index * 4_800)
+            }
+        }
+        mixer.flush()
+        try writer.finalize()
+
+        #expect(abs(try mixedLevel(in: url, atSeconds: 3.7) - 0.05) < 0.005)
+        #expect(abs(try mixedLevel(in: url, atSeconds: 3.8) - 0.25) < 0.005)
+        #expect(abs(try mixedLevel(in: url, atSeconds: 4.9) - 0.25) < 0.005)
+        #expect(abs(try audioSeconds(in: url, finalizing: nil) - 5) < 0.001)
+    }
+
+    @Test
+    func aLongOutageOfBothSourcesIsFilledOnTheClock() throws {
+        let url = temporaryWAV()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let writer = try WAVWriter(outputPath: url)
+        let mixer = AudioMixer(writer: writer, maxLagSeconds: 1)
+
+        for index in 0..<10 {
+            mixer.addSystemAudio(try tone(seconds: 0.1, level: 0.1), startFrame: index * 4_800)
+            mixer.addMicAudio(try tone(seconds: 0.1, level: 0.1), startFrame: index * 4_800)
+        }
+        // Both sources stop for two minutes; the microphone comes back first, then the system.
+        for index in 1_210..<1_220 {
+            mixer.addMicAudio(try tone(seconds: 0.1, level: 0.4), startFrame: index * 4_800)
+        }
+        for index in 1_220..<1_230 {
+            mixer.addMicAudio(try tone(seconds: 0.1, level: 0.4), startFrame: index * 4_800)
+            mixer.addSystemAudio(try tone(seconds: 0.1, level: 0.1), startFrame: index * 4_800)
+        }
+        mixer.flush()
+        try writer.finalize()
+
+        #expect(abs(try mixedLevel(in: url, atSeconds: 60) - 0) < 0.005)
+        #expect(abs(try mixedLevel(in: url, atSeconds: 121.5) - 0.2) < 0.005)
+        #expect(abs(try mixedLevel(in: url, atSeconds: 122.5) - 0.25) < 0.005)
+        #expect(abs(try audioSeconds(in: url, finalizing: nil) - 123) < 0.001)
+    }
+
+    private func temporaryWAV() -> URL {
+        FileManager.default.temporaryDirectory
+            .appendingPathComponent("AudioMixerTests-\(UUID().uuidString).wav")
+    }
+
     private func tone(seconds: Double, level: Float = 0.1) throws -> AVAudioPCMBuffer {
         let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
         let frames = AVAudioFrameCount(seconds * 48_000)

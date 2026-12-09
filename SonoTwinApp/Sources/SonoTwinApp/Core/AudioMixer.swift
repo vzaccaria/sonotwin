@@ -76,11 +76,17 @@ final class AudioMixer: @unchecked Sendable {
     /// Frames each source has contributed so far, padding included: its position on the
     /// recording timeline.
     private var appendedFrames: [Source: Int] = [.system: 0, .microphone: 0]
+    /// Sources that have delivered at least one buffer.
+    private var startedSources: Set<Source> = []
+    /// Frames still to drop from a source whose returning audio overlaps silence already
+    /// written in its place.
+    private var pendingTrimFrames: [Source: Int] = [:]
 
     // MARK: - Adding Audio
 
     /// Add system audio samples. `startFrame` is the recording-timeline frame of the buffer's
-    /// first sample, from its capture time; it places audio that resumes after a stall.
+    /// first sample, from its capture time: it places each source's first buffer and the first
+    /// buffer after a stall, so both sources share that clock.
     func addSystemAudio(_ buffer: AVAudioPCMBuffer, startFrame: Int? = nil) {
         add(buffer, from: .system, startFrame: startFrame)
     }
@@ -94,20 +100,50 @@ final class AudioMixer: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
 
-        if stalledSource == source {
+        let resuming = stalledSource == source
+        if resuming {
             stalledSource = nil
-            // The gap was padded only up to the cushion: fill the rest of the outage as the
-            // capture time says, so the returning audio lines up with the other source.
-            if let startFrame, startFrame > appendedFrames[source, default: 0] {
-                pad(source, frames: startFrame - appendedFrames[source, default: 0])
+        }
+        let starting = startedSources.insert(source).inserted
+        let position = appendedFrames[source, default: 0]
+        // A capture time more than the allowed lag past this source's position means it was
+        // silent for that long, even if the other source stopped too and nothing marked it.
+        let jumped = startFrame.map { $0 - position > maxLagSamples / channels } ?? false
+        // On its first buffer (the sources start capturing at different moments), after a
+        // stall (padded only up to the cushion) and after any outage, place the source by
+        // capture time.
+        if starting || resuming || jumped, let startFrame {
+            let gap = startFrame - position
+            if gap > 0 {
+                fillGap(source, frames: gap)
+            } else if gap < 0 {
+                // Audio older than the silence already written in its place: drop the overlap
+                // instead of shifting everything after it.
+                pendingTrimFrames[source] = -gap
             }
         }
+
+        let trim = pendingTrimFrames[source, default: 0]
+        let appended: Int
         switch source {
-        case .system: appendToBuffer(&systemBuffer, from: buffer)
-        case .microphone: appendToBuffer(&micBuffer, from: buffer)
+        case .system: appended = appendToBuffer(&systemBuffer, from: buffer, droppingFrames: trim)
+        case .microphone: appended = appendToBuffer(&micBuffer, from: buffer, droppingFrames: trim)
         }
-        appendedFrames[source, default: 0] += Int(buffer.frameLength)
+        pendingTrimFrames[source] = max(0, trim - Int(buffer.frameLength))
+        appendedFrames[source, default: 0] += appended
         flushIfReady()
+    }
+
+    /// Silence for a long gap, written a second at a time so memory stays bounded.
+    private func fillGap(_ source: Source, frames: Int) {
+        let block = max(1, maxLagSamples / channels)
+        var remaining = frames
+        while remaining > 0 {
+            let count = min(block, remaining)
+            pad(source, frames: count)
+            remaining -= count
+            flushIfReady()
+        }
     }
 
     private func pad(_ source: Source, frames: Int) {
@@ -121,24 +157,29 @@ final class AudioMixer: @unchecked Sendable {
 
     // MARK: - Private Methods
 
-    /// Convert AVAudioPCMBuffer to flat Float array and append to buffer.
-    /// AVAudioPCMBuffer stores channels separately; we interleave them.
-    private func appendToBuffer(_ targetBuffer: inout [Float], from pcmBuffer: AVAudioPCMBuffer) {
-        guard let channelData = pcmBuffer.floatChannelData else { return }
+    /// Interleaves a non-interleaved buffer into `targetBuffer`, skipping its first
+    /// `droppingFrames` frames. Returns the frames appended.
+    private func appendToBuffer(
+        _ targetBuffer: inout [Float],
+        from pcmBuffer: AVAudioPCMBuffer,
+        droppingFrames: Int = 0
+    ) -> Int {
+        guard let channelData = pcmBuffer.floatChannelData else { return 0 }
 
         let frameCount = Int(pcmBuffer.frameLength)
         let bufferChannels = Int(pcmBuffer.format.channelCount)
+        let first = min(droppingFrames, frameCount)
 
-        // Convert from non-interleaved to interleaved format.
         // Non-interleaved: [L0,L1,L2,...], [R0,R1,R2,...]
         // Interleaved:     [L0,R0,L1,R1,L2,R2,...]
-        for frame in 0..<frameCount {
+        for frame in first..<frameCount {
             for channel in 0..<channels {
                 // If source has fewer channels, duplicate the last channel.
                 let srcChannel = min(channel, bufferChannels - 1)
                 targetBuffer.append(channelData[srcChannel][frame])
             }
         }
+        return frameCount - first
     }
 
     /// Mix and write if we have enough samples from both sources.

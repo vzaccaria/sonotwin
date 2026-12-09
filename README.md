@@ -317,7 +317,8 @@ SonoTwinApp/Sources/SonoTwinApp/
     "jsonlPath": "/path/to/file.sonotwin/transcript.jsonl",
     "lastCompletedSequence": 12,
     "backlog": 1,
-    "lagMilliseconds": 3500
+    "lagMilliseconds": 3500,
+    "skippedChunks": 0
   }
 }
 ```
