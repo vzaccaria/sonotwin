@@ -4,9 +4,7 @@ Updated: 2026-12-09
 
 ## Roadmap
 
-Active (children + detail in bd; run `bd show <id>`):
-
-1. `audioscribe-sn8` — SonoTwin 0.3.1. Detail: `/pm release view`.
+Active: none (0.3.1 released; no release planned).
 
 Parked: none.
 
@@ -14,9 +12,9 @@ Parked: none.
 
 Written: 2026-12-09 · omp
 
-Done: 0.3.0 released and pushed (tag `v0.3.0`): both sources on the capture clock, `transcription.skippedChunks` in status, failed-start status cleanup, launch recovery with the recorded host. contextual-copilot re-enabled (omp extension `segui` in `~/.omp/agent/config.yml`, feed batches 5–25 s) and tried live: mic and system both reach the feed, ~10–15 s latency.
+Done: 0.3.1 released (tag `v0.3.1`, local, not pushed; `v0.3.0` is on GitHub): `make install` to `/Applications` (the app in use; skills open it with `open -b com.sonotwin.app`), `permissions` in status, buffers timed by their capture timestamp (12–67 ms measured), garbled chunk-boundary repeats dropped. contextual-copilot: re-enabled, feed batches 5–25 s, opens SonoTwin by bundle id (pushed).
 
-Next: 0.3.1 (`audioscribe-sn8`): sample-time `startFrame`, dedup of the 2 s chunk overlap, permissions in `sonotwin-ctl status`, release step to bump Info.plist before the build.
+Next: `/pm sync` to push `main` and `v0.3.1`. Open idea: boundary repeats remain when Whisper spells a token two incompatible ways.
 
 Gotchas:
 - Editing Info.plist after `make build` breaks the signature: macOS then ignores mic/screen permissions. Fix: `make build`, `tccutil reset Microphone|ScreenCapture com.sonotwin.app`, relaunch and grant.
