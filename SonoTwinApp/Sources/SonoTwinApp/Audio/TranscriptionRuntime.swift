@@ -47,6 +47,9 @@ actor TranscriptionRuntime {
 
     typealias StatusHandler = @Sendable (Snapshot) -> Void
 
+    /// Lag naturally reaches one cadence while a chunk is in flight; two cadences means falling behind.
+    private static let laggingThresholdMilliseconds = 2 * TranscriptionChunkPipeline.defaultCadenceMilliseconds
+
     private let onStatusChange: StatusHandler?
     private var supervisor: WhisperServerSupervisor?
     private var supervisorSettings: Settings?
@@ -329,7 +332,9 @@ actor TranscriptionRuntime {
                 do {
                     try await store.markProduced(chunk)
                     if !(await store.isTranscribed(chunk)) {
-                        let inference = try await supervisor.transcribe(chunk)
+                        let inference = chunk.isSilent
+                            ? Self.emptyInference(for: chunk)
+                            : try await supervisor.transcribe(chunk)
                         _ = try await store.append(inference)
                     }
                     queue.completeChunk()
@@ -365,7 +370,7 @@ actor TranscriptionRuntime {
     private func updateBacklog(_ depth: Int) {
         backlog = depth
         if state == .active || state == .lagging {
-            state = depth > 2 || lagMilliseconds > 10_000 ? .lagging : .active
+            state = depth > 2 || lagMilliseconds > Self.laggingThresholdMilliseconds ? .lagging : .active
         }
         publishSnapshot()
     }
@@ -378,9 +383,23 @@ actor TranscriptionRuntime {
         lastCompletedSequence = snapshot.lastSequence
         lagMilliseconds = snapshot.lagMilliseconds
         if state == .active || state == .lagging {
-            state = backlog > 2 || lagMilliseconds > 10_000 ? .lagging : .active
+            state = backlog > 2 || lagMilliseconds > Self.laggingThresholdMilliseconds ? .lagging : .active
         }
         publishSnapshot()
+    }
+
+    /// A silent chunk completes like an inference that recognized no speech.
+    private static func emptyInference(
+        for chunk: TranscriptionChunkPipeline.Chunk
+    ) -> WhisperServerSupervisor.Inference {
+        WhisperServerSupervisor.Inference(
+            source: chunk.source,
+            chunk: chunk,
+            language: "",
+            durationSeconds: Double(chunk.endMilliseconds - chunk.startMilliseconds) / 1_000,
+            text: "",
+            segments: []
+        )
     }
 
     private func publishSnapshot() {

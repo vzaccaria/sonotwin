@@ -516,6 +516,15 @@ struct FakeWhisperFixture {
         )
     }
 
+    /// Number of /inference requests the fake server has received.
+    var inferenceRequestCount: Int {
+        let log = try? String(
+            contentsOf: root.appendingPathComponent("requests.log"),
+            encoding: .utf8
+        )
+        return log?.split(separator: "\n").count ?? 0
+    }
+
     func remove() {
         try? FileManager.default.removeItem(at: root)
     }
@@ -563,6 +572,8 @@ struct FakeWhisperFixture {
             global active
             length = int(self.headers.get("Content-Length", "0"))
             body = self.rfile.read(length)
+            with open(os.path.join(os.path.dirname(model), "requests.log"), "a") as log:
+                log.write("inference\\n")
             if b'name="translate"\\r\\n\\r\\nfalse\\r\\n' not in body:
                 self.send_json(422, {"error": "translate=false is required"})
                 return

@@ -20,6 +20,9 @@
   details; permissions appear only when missing.
 - `make build` signs with the local development identity by default, so
   macOS privacy permissions survive rebuilds.
+- Transcription sends 30 s chunks (28 s stride, 2 s overlap) instead of 5 s
+  ones, so each request fills one Whisper window; transcript lines arrive about
+  30 s after the speech. Silent chunks are skipped without inference.
 
 ### Fixed
 

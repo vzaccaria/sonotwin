@@ -40,8 +40,8 @@ actor TranscriptSessionStore {
             executableURL: URL,
             modelURL: URL,
             requestedLanguage: String,
-            cadenceMilliseconds: Int64 = 5_000,
-            overlapMilliseconds: Int64 = 1_000,
+            cadenceMilliseconds: Int64 = TranscriptionChunkPipeline.defaultCadenceMilliseconds,
+            overlapMilliseconds: Int64 = TranscriptionChunkPipeline.defaultOverlapMilliseconds,
             keepChunks: Bool = false
         ) {
             self.bundleURL = bundleURL

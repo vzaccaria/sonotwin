@@ -91,6 +91,64 @@ struct TranscriptionRuntimeTests {
     }
 
     @Test
+    func completesSilentChunksWithoutInference() async throws {
+        guard FileManager.default.isExecutableFile(atPath: "/usr/bin/python3") else { return }
+        let fixture = try FakeWhisperFixture()
+        defer { fixture.remove() }
+
+        let runtime = TranscriptionRuntime()
+        let pipelines = try await runtime.startSession(
+            recordingURL: fixture.root.appendingPathComponent("meeting.wav"),
+            sources: [.microphone, .system],
+            settings: .init(
+                executableURL: fixture.executableURL,
+                modelURL: fixture.modelURL,
+                requestedLanguage: "auto"
+            )
+        )
+        #expect(
+            pipelines.append(
+                Data(count: 48_000 * 2 * MemoryLayout<Int16>.size),
+                source: .microphone,
+                firstSampleMilliseconds: 0
+            )
+        )
+        #expect(
+            pipelines.append(
+                stereoPCM(seconds: 1),
+                source: .system,
+                firstSampleMilliseconds: 0
+            )
+        )
+        try await pipelines.finish()
+        await runtime.finishSession()
+
+        let snapshot = await runtime.snapshot()
+        #expect(snapshot.state == .complete)
+        #expect(snapshot.backlog == 0)
+        #expect(snapshot.lagMilliseconds == 0)
+        #expect(fixture.inferenceRequestCount == 1)
+
+        let jsonlURL = try #require(snapshot.jsonlURL)
+        let records = try Data(contentsOf: jsonlURL).split(separator: 0x0A).map {
+            try JSONDecoder().decode(TranscriptSessionStore.Record.self, from: Data($0))
+        }
+        #expect(records.map(\.source) == [.system])
+        #expect(records.map(\.text) == ["prova"])
+
+        let bundleURL = try #require(snapshot.bundleURL)
+        let manifest = try #require(
+            JSONSerialization.jsonObject(
+                with: Data(contentsOf: bundleURL.appendingPathComponent("session.json"))
+            ) as? [String: Any]
+        )
+        #expect(manifest["lifecycle"] as? String == "complete")
+        let transcribedChunks = try #require(manifest["transcribedChunks"] as? [String: Int])
+        #expect(transcribedChunks == ["microphone": 0, "system": 0])
+        await runtime.shutdown()
+    }
+
+    @Test
     func resumesPendingChunksAndRepairsTrailingJSONL() async throws {
         guard FileManager.default.isExecutableFile(atPath: "/usr/bin/python3") else { return }
         let fixture = try FakeWhisperFixture()

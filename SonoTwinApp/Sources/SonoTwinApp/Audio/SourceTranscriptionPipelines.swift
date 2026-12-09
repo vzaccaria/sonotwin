@@ -17,8 +17,8 @@ final class SourceTranscriptionPipelines: @unchecked Sendable {
             inputSampleRate: Int = 48_000,
             inputChannels: Int = 2,
             outputSampleRate: Int = 16_000,
-            cadenceMilliseconds: Int64 = 5_000,
-            overlapMilliseconds: Int64 = 1_000,
+            cadenceMilliseconds: Int64 = TranscriptionChunkPipeline.defaultCadenceMilliseconds,
+            overlapMilliseconds: Int64 = TranscriptionChunkPipeline.defaultOverlapMilliseconds,
             maxQueuedBytesPerSource: Int = 1_920_000
         ) {
             self.rootDirectory = rootDirectory

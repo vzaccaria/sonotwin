@@ -266,6 +266,11 @@ backlog until the independent transcript task reaches `"complete"` or
 `"failed"`. A new transcription-enabled recording is rejected while that drain
 is active; audio-only recording remains available.
 
+Each source is cut into chunks every 28 s with 2 s of overlap, so every request
+fills exactly one 30 s Whisper window; transcript lines therefore arrive about
+30 s after the speech. A chunk whose loudest 100 ms stays below -50 dBFS is
+completed without inference, as if Whisper had returned no text.
+
 During a transcribed session, SonoTwin persists the active bundle path. After
 an unexpected app termination, the next launch reclaims its orphaned server,
 repairs a trailing partial JSONL record, and drains any untranscribed atomic

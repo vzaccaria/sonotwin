@@ -2,6 +2,21 @@ import AVFoundation
 import Foundation
 
 final class TranscriptionChunkPipeline: @unchecked Sendable {
+    /// whisper.cpp encodes every request in fixed 30 s windows and pads shorter audio to a full
+    /// window, so each request costs at least one complete encoder pass. Overlap plus cadence must
+    /// stay within one window (≤ 30 s): a longer chunk forces a second, mostly padded pass.
+    static let whisperWindowMilliseconds: Int64 = 30_000
+    static let defaultOverlapMilliseconds: Int64 = 2_000
+    static let defaultCadenceMilliseconds: Int64 = whisperWindowMilliseconds - defaultOverlapMilliseconds
+
+    /// Chunks whose loudest `silenceWindowMilliseconds` window stays below this RMS level skip
+    /// inference. A quiet room through a laptop microphone sits around -60 to -70 dBFS (silent
+    /// stretches of a real call peaked at -68 dBFS), while even soft or distant speech reaches
+    /// -40 to -20 dBFS, leaving about 10 dB of margin on each side. Gating on the loudest short
+    /// window rather than the whole chunk keeps a lone brief reply in an otherwise silent chunk.
+    static let silenceThresholdDBFS: Double = -50
+    static let silenceWindowMilliseconds = 100
+
     struct Configuration: Sendable {
         let source: TranscriptionSource
         let chunksDirectory: URL
@@ -18,8 +33,8 @@ final class TranscriptionChunkPipeline: @unchecked Sendable {
             inputSampleRate: Int = 48_000,
             inputChannels: Int = 2,
             outputSampleRate: Int = 16_000,
-            cadenceMilliseconds: Int64 = 5_000,
-            overlapMilliseconds: Int64 = 1_000,
+            cadenceMilliseconds: Int64 = TranscriptionChunkPipeline.defaultCadenceMilliseconds,
+            overlapMilliseconds: Int64 = TranscriptionChunkPipeline.defaultOverlapMilliseconds,
             maxQueuedBytes: Int = 1_920_000
         ) {
             self.source = source
@@ -39,6 +54,24 @@ final class TranscriptionChunkPipeline: @unchecked Sendable {
         let startMilliseconds: Int64
         let endMilliseconds: Int64
         let url: URL
+        /// The audio stayed below the silence gate, so the chunk completes without inference.
+        let isSilent: Bool
+
+        init(
+            source: TranscriptionSource,
+            sequence: Int,
+            startMilliseconds: Int64,
+            endMilliseconds: Int64,
+            url: URL,
+            isSilent: Bool = false
+        ) {
+            self.source = source
+            self.sequence = sequence
+            self.startMilliseconds = startMilliseconds
+            self.endMilliseconds = endMilliseconds
+            self.url = url
+            self.isSilent = isSilent
+        }
     }
 
     enum PipelineError: Error, Equatable, LocalizedError {
@@ -342,7 +375,11 @@ final class TranscriptionChunkPipeline: @unchecked Sendable {
             sequence: nextSequence,
             startMilliseconds: startMilliseconds,
             endMilliseconds: endMilliseconds,
-            url: finalURL
+            url: finalURL,
+            isSilent: Self.isSilent(
+                pcm16: converted,
+                sampleRate: configuration.outputSampleRate
+            )
         )
         nextSequence += 1
         onChunkReady?(chunk)
@@ -350,6 +387,31 @@ final class TranscriptionChunkPipeline: @unchecked Sendable {
 
     private func milliseconds(forInputFrame frame: Int64) -> Int64 {
         frame * 1_000 / Int64(configuration.inputSampleRate)
+    }
+
+    /// Whether every `silenceWindowMilliseconds` window of little-endian 16-bit mono PCM has an
+    /// RMS level below `silenceThresholdDBFS`.
+    static func isSilent(pcm16 samples: Data, sampleRate: Int) -> Bool {
+        let windowLength = max(1, sampleRate * silenceWindowMilliseconds / 1_000)
+        let thresholdAmplitude = 32_768 * pow(10, silenceThresholdDBFS / 20)
+        let thresholdPower = thresholdAmplitude * thresholdAmplitude
+        return samples.withUnsafeBytes { rawBuffer in
+            let pcm = rawBuffer.bindMemory(to: Int16.self)
+            var windowStart = 0
+            while windowStart < pcm.count {
+                let windowEnd = min(windowStart + windowLength, pcm.count)
+                var sumOfSquares: Int64 = 0
+                for index in windowStart..<windowEnd {
+                    let sample = Int64(Int16(littleEndian: pcm[index]))
+                    sumOfSquares += sample * sample
+                }
+                if Double(sumOfSquares) / Double(windowEnd - windowStart) >= thresholdPower {
+                    return false
+                }
+                windowStart = windowEnd
+            }
+            return true
+        }
     }
 
     private func convertToWhisperPCM(_ samples: Data) throws -> Data {

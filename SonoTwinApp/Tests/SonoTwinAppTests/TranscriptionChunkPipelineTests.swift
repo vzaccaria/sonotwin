@@ -15,24 +15,24 @@ struct TranscriptionChunkPipelineTests {
             configuration: .init(
                 source: .microphone,
                 chunksDirectory: chunksDirectory,
-                maxQueuedBytes: 3_000_000
+                maxQueuedBytes: 12_000_000
             ),
             onChunkReady: { collector.record($0) }
         )
 
-        #expect(pipeline.append(stereoPCM(seconds: 11)))
+        #expect(pipeline.append(stereoPCM(seconds: 59)))
         try await pipeline.finish()
 
         let chunks = collector.chunks
         #expect(chunks.map(\.source) == [.microphone, .microphone, .microphone])
         #expect(chunks.map(\.sequence) == [0, 1, 2])
-        #expect(chunks.map(\.startMilliseconds) == [0, 4_000, 9_000])
-        #expect(chunks.map(\.endMilliseconds) == [5_000, 10_000, 11_000])
+        #expect(chunks.map(\.startMilliseconds) == [0, 26_000, 54_000])
+        #expect(chunks.map(\.endMilliseconds) == [28_000, 56_000, 59_000])
         #expect(
             chunks.map { $0.url.lastPathComponent } == [
-                "000000_000000000000_000000005000.wav",
-                "000001_000000004000_000000010000.wav",
-                "000002_000000009000_000000011000.wav"
+                "000000_000000000000_000000028000.wav",
+                "000001_000000026000_000000056000.wav",
+                "000002_000000054000_000000059000.wav"
             ]
         )
         #expect(collector.readyFilesExisted == [true, true, true])
@@ -43,7 +43,11 @@ struct TranscriptionChunkPipelineTests {
         )
         #expect(!directoryEntries.contains { $0.pathExtension == "part" })
 
-        let expectedDurations = [5, 6, 2]
+        let expectedDurations = [28, 30, 5]
+        #expect(
+            Int64(expectedDurations.max() ?? 0) * 1_000
+                == TranscriptionChunkPipeline.whisperWindowMilliseconds
+        )
         for (chunk, duration) in zip(chunks, expectedDurations) {
             let wav = try Data(contentsOf: chunk.url)
             #expect(String(decoding: wav[0..<4], as: UTF8.self) == "RIFF")
@@ -160,6 +164,34 @@ struct TranscriptionChunkPipelineTests {
         )
     }
 
+    @Test
+    func marksOnlyChunksBelowTheSilenceGateAsSilent() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let collector = ChunkCollector()
+        let pipeline = try TranscriptionChunkPipeline(
+            configuration: .init(
+                source: .microphone,
+                chunksDirectory: root.appendingPathComponent("microphone"),
+                cadenceMilliseconds: 2_000,
+                overlapMilliseconds: 0
+            ),
+            onChunkReady: { collector.record($0) }
+        )
+
+        // Room hum at about -60 dBFS, then a brief -40 dBFS reply inside otherwise digital silence.
+        #expect(pipeline.append(squareWavePCM(milliseconds: 2_000, amplitude: 33)))
+        #expect(pipeline.append(squareWavePCM(milliseconds: 900, amplitude: 0)))
+        #expect(pipeline.append(squareWavePCM(milliseconds: 200, amplitude: 328)))
+        #expect(pipeline.append(squareWavePCM(milliseconds: 900, amplitude: 0)))
+        try await pipeline.finish()
+
+        let chunks = collector.chunks
+        #expect(chunks.map(\.endMilliseconds) == [2_000, 4_000])
+        #expect(chunks.map(\.isSilent) == [true, false])
+    }
+
     private func temporaryDirectory() -> URL {
         FileManager.default.temporaryDirectory
             .appendingPathComponent("TranscriptionChunkPipelineTests-\(UUID().uuidString)")
@@ -172,6 +204,24 @@ struct TranscriptionChunkPipelineTests {
             let samples = rawBuffer.bindMemory(to: Int16.self)
             for frame in 0..<frameCount {
                 let sample = Int16((frame % 200) - 100) * 100
+                samples[frame * 2] = sample.littleEndian
+                samples[frame * 2 + 1] = sample.littleEndian
+            }
+        }
+        return data
+    }
+
+    private func squareWavePCM(
+        milliseconds: Int,
+        amplitude: Int16,
+        sampleRate: Int = 48_000
+    ) -> Data {
+        let frameCount = milliseconds * sampleRate / 1_000
+        var data = Data(count: frameCount * 2 * MemoryLayout<Int16>.size)
+        data.withUnsafeMutableBytes { rawBuffer in
+            let samples = rawBuffer.bindMemory(to: Int16.self)
+            for frame in 0..<frameCount {
+                let sample = frame / 24 % 2 == 0 ? amplitude : -amplitude
                 samples[frame * 2] = sample.littleEndian
                 samples[frame * 2 + 1] = sample.littleEndian
             }
