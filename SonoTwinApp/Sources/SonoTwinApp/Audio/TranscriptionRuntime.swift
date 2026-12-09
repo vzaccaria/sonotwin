@@ -4,8 +4,9 @@ actor TranscriptionRuntime {
     struct Settings: Equatable, Sendable {
         let serverURL: URL
         let requestedLanguage: String
-        /// How long to wait for `/health` before reporting the host unreachable.
-        var startupTimeout: TimeInterval = 10
+        /// How long to wait for `/health` before reporting the host unreachable. Recording waits
+        /// for this check, then goes on audio-only if the host does not answer.
+        var startupTimeout: TimeInterval = 3
     }
 
     enum State: String, Codable, Sendable {
