@@ -23,7 +23,7 @@ struct ScreenRecordingPermissionProbe: Sendable {
 @Observable
 @MainActor
 final class PermissionManager {
-    enum PermissionState: Equatable {
+    enum PermissionState: String, Equatable, Codable {
         case unknown
         case notDetermined
         case authorized

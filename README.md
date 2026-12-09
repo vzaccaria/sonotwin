@@ -313,6 +313,7 @@ SonoTwinApp/Sources/SonoTwinApp/
   "elapsedSeconds": 42,
   "outputPath": "/path/to/file.wav",
   "microphoneDevice": "AirPods Pro",
+  "permissions": { "microphone": "authorized", "screenRecording": "authorized" },
   "transcription": {
     "enabled": true,
     "state": "active",

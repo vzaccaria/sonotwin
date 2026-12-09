@@ -38,6 +38,11 @@ struct CommandHandler {
         let skippedChunks: Int
     }
 
+    struct Permissions: Codable, Equatable {
+        let microphone: PermissionManager.PermissionState
+        let screenRecording: PermissionManager.PermissionState
+    }
+
     struct Response: Codable, Equatable {
         let success: Bool
         let recording: Bool
@@ -54,6 +59,8 @@ struct CommandHandler {
         /// when (ISO 8601); absent while recording or before the first stop.
         let stoppedReason: String?
         let stoppedAt: String?
+        /// Privacy grants: `authorized`, `denied`, `notDetermined` or `unknown`.
+        let permissions: Permissions
         let transcription: TranscriptionStatus
     }
 
@@ -82,6 +89,8 @@ struct CommandHandler {
         case .stop:
             return await handleStop()
         case .status:
+            // Re-read the grants so a change made in System Settings shows at once.
+            await recordingState.permissionManager.refreshPermissions()
             return encodeResponse(makeResponse(success: true))
         case .checkTranscription:
             if let host = command.transcriptionHost,
@@ -226,6 +235,10 @@ struct CommandHandler {
             stoppedAt: recordingState.isRecording
                 ? nil
                 : recordingState.lastStop.map { ISO8601DateFormatter().string(from: $0.at) },
+            permissions: Permissions(
+                microphone: recordingState.permissionManager.microphonePermission,
+                screenRecording: recordingState.permissionManager.screenRecordingPermission
+            ),
             transcription: TranscriptionStatus(
                 enabled: recordingState.transcriptionEnabled,
                 state: recordingState.transcriptionDisplayState,

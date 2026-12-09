@@ -127,6 +127,11 @@ format_status() {
     if [ "$mic" != "null" ]; then
         echo "Microphone: $mic"
     fi
+    local mic_permission=$(parse_response "$response" "permissions.microphone")
+    local screen_permission=$(parse_response "$response" "permissions.screenRecording")
+    if [ "$mic_permission" != "null" ]; then
+        echo "Permissions: microphone $mic_permission, screen recording $screen_permission"
+    fi
     local stalled=$(parse_response "$response" "stalledSources")
     if [ "$stalled" != "null" ]; then
         echo "Warning: no audio from $stalled; recording continues with silence"

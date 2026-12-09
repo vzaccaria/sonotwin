@@ -6,6 +6,8 @@
 
 - `make install` puts the signed app in `/Applications` and launches it from
   there; privacy grants carry over because they follow the signature.
+- Status reports the microphone and screen recording grants (`permissions`;
+  `Permissions` in `sonotwin-ctl status`).
 
 ## 0.3.0 — 2026-12-09
 
