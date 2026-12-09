@@ -446,7 +446,7 @@ private enum TranscriptionConfigurationError: Error, LocalizedError {
         case .missingHost:
             return "Enter the transcription host"
         case .invalidHost(let host):
-            return "Transcription host is not a host, host:port or http URL: \(host)"
+            return "Transcription host must be a Tailscale address (100.x, *.ts.net or a MagicDNS name), localhost, or an https URL: \(host)"
         case .missingLanguage:
             return "Enter a language code or auto"
         case .sessionDraining:

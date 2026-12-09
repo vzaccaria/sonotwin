@@ -129,7 +129,8 @@ actor WhisperServerSupervisor {
     private var drainTask: Task<Void, Never>?
 
     /// The whisper-server base URL for a host typed by the user: `host`, `host:port` or a full
-    /// `http://` URL. Returns nil when no host can be read from it.
+    /// `http(s)://` URL. Returns nil when no host can be read from it, or when plain `http`
+    /// would carry audio outside the tunnel (see `carriesAudioInsideTunnel`).
     static func serverURL(forHost host: String) -> URL? {
         let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -139,6 +140,9 @@ actor WhisperServerSupervisor {
               let hostName = components.host, !hostName.isEmpty else {
             return nil
         }
+        if components.scheme == "http", !carriesAudioInsideTunnel(hostName) {
+            return nil
+        }
         if components.port == nil {
             components.port = defaultPort
         }
@@ -146,6 +150,21 @@ actor WhisperServerSupervisor {
         components.query = nil
         components.fragment = nil
         return components.url
+    }
+
+    /// Plain HTTP is accepted only where Tailscale (WireGuard) encrypts the traffic or it never
+    /// leaves the machine: Tailscale's 100.64.0.0/10 addresses, `*.ts.net` names, single-label
+    /// MagicDNS names, and loopback. Anything else needs `https`.
+    static func carriesAudioInsideTunnel(_ host: String) -> Bool {
+        let name = host.lowercased()
+        if name == "localhost" || name == "127.0.0.1" || name == "::1" || name.hasSuffix(".ts.net") {
+            return true
+        }
+        let octets = name.split(separator: ".").compactMap { UInt8($0) }
+        if octets.count == 4, name.split(separator: ".").count == 4 {
+            return octets[0] == 100 && (64...127).contains(octets[1])
+        }
+        return !name.contains(".") && !name.contains(":")
     }
 
     init(configuration: Configuration, onStateChange: StateHandler? = nil) throws {

@@ -172,7 +172,15 @@ struct WhisperServerSupervisorTests {
         ("https://mini", "https://mini:8178"),
         ("", nil),
         ("ftp://mini", nil),
-        ("http://", nil)
+        ("http://", nil),
+        ("mac-mini.tail1234.ts.net", "http://mac-mini.tail1234.ts.net:8178"),
+        ("100.127.0.1", "http://100.127.0.1:8178"),
+        ("localhost:8178", "http://localhost:8178"),
+        // Plain HTTP off the tunnel would send audio in cleartext.
+        ("192.168.188.88", nil),
+        ("100.128.0.1", nil),
+        ("whisper.example.com", nil),
+        ("https://whisper.example.com", "https://whisper.example.com:8178")
     ] as [(String, String?)])
     func resolvesServerURLFromHost(host: String, expected: String?) {
         #expect(WhisperServerSupervisor.serverURL(forHost: host)?.absoluteString == expected)

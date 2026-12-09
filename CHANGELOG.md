@@ -15,6 +15,9 @@
 
 ### Changed
 
+- The transcription host must be a Tailscale address (100.64.0.0/10,
+  `*.ts.net`, a MagicDNS name) or localhost for plain `http`; other hosts need
+  `https`, so a typo cannot send audio in cleartext off the tailnet.
 - Transcript lines arrive a few seconds after the speech instead of about 30 s:
   chunks are 10 s long every 8 s (2 s overlap) instead of 30 s every 28 s.
 - Starting a transcribed recording abandons an unfinished earlier session
