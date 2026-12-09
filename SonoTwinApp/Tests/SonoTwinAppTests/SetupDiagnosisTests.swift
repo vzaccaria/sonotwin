@@ -9,7 +9,6 @@ struct SetupDiagnosisTests {
         signatureError: String? = nil,
         microphone: PermissionManager.PermissionState = .authorized,
         screenRecording: PermissionManager.PermissionState = .authorized,
-        settingsOpened: Bool = false,
         transcriptionEnabled: Bool = true,
         healthy: Bool? = true
     ) -> SetupDiagnosis.Inputs {
@@ -18,7 +17,6 @@ struct SetupDiagnosisTests {
             signatureError: signatureError,
             microphone: microphone,
             screenRecording: screenRecording,
-            screenRecordingSettingsOpened: settingsOpened,
             transcriptionEnabled: transcriptionEnabled,
             transcriptionHost: "100.97.172.27",
             transcriptionHealthy: healthy,
@@ -62,7 +60,7 @@ struct SetupDiagnosisTests {
     @Test
     func deniedSystemAudioGivesSettingsRelaunchResetInOrder() throws {
         let step = try #require(
-            SetupDiagnosis(inputs(screenRecording: .denied, settingsOpened: true)).step(.screenRecording)
+            SetupDiagnosis(inputs(screenRecording: .denied)).step(.screenRecording)
         )
         #expect(step.status == .failed)
         #expect(step.actions == [.openScreenRecordingSettings, .relaunch, .resetScreenRecordingGrant])

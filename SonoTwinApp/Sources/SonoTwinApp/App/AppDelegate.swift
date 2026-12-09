@@ -7,7 +7,7 @@ import SwiftUI
 // We inherit from NSObject (required for Objective-C interop) and adopt
 // NSApplicationDelegate (the protocol defining lifecycle methods).
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSWindowDelegate {
 
     // MARK: - Properties
 
@@ -191,6 +191,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             )
             window.title = "SonoTwin Setup"
             window.isReleasedWhenClosed = false
+            window.delegate = self
             window.contentViewController = NSHostingController(
                 rootView: SetupView(model: model) { [weak window] in window?.close() }
             )
@@ -198,8 +199,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             setupModel = model
             setupWindow = window
         }
+        // Check everything afresh on every opening, and poll only while the window is open.
+        if let model = setupModel {
+            model.startPolling()
+            Task { await model.checkEverything() }
+        }
         NSApp.activate(ignoringOtherApps: true)
         setupWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    // MARK: - NSWindowDelegate
+
+    func windowWillClose(_ notification: Notification) {
+        guard (notification.object as? NSWindow) === setupWindow else { return }
+        MainActor.assumeIsolated { setupModel?.stopPolling() }
     }
 
     // MARK: - NSPopoverDelegate

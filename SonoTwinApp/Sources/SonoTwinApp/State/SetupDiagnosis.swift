@@ -21,7 +21,6 @@ struct SetupDiagnosis: Codable, Equatable {
     enum Action: String, Codable {
         case requestMicrophone
         case openMicrophoneSettings
-        case requestScreenRecording
         case openScreenRecordingSettings
         case relaunch
         case resetMicrophoneGrant
@@ -43,8 +42,6 @@ struct SetupDiagnosis: Codable, Equatable {
         var signatureError: String?
         var microphone: PermissionManager.PermissionState
         var screenRecording: PermissionManager.PermissionState
-        /// The user already opened the screen recording pane from the setup in this run.
-        var screenRecordingSettingsOpened: Bool
         var transcriptionEnabled: Bool
         var transcriptionHost: String
         /// nil until the host was checked.
@@ -119,37 +116,23 @@ struct SetupDiagnosis: Codable, Equatable {
     }
 
     private static func screenRecordingStep(_ inputs: Inputs) -> Step {
-        let neverAsked = inputs.screenRecording == .notDetermined || inputs.screenRecording == .unknown
-        switch inputs.screenRecording {
-        case .authorized:
+        guard inputs.screenRecording != .authorized else {
             return Step(id: .screenRecording, status: .ok, summary: "System audio allowed.",
                         advice: [], actions: [])
-        case _ where neverAsked && !inputs.screenRecordingSettingsOpened:
-            return Step(
-                id: .screenRecording,
-                status: .attention,
-                summary: "System audio (Screen & System Audio Recording) not allowed yet.",
-                advice: [
-                    "Click Allow: macOS opens Settings. Switch on SonoTwinApp and confirm with Touch ID or your password.",
-                    "If macOS offers Quit & Reopen, choose Later and use Relaunch here."
-                ],
-                actions: [.requestScreenRecording, .openScreenRecordingSettings]
-            )
-        default:
-            // macOS applies this grant to a running app only after a relaunch, so the order is:
-            // switch on, relaunch, and only then suspect a grant left by an older signature.
-            return Step(
-                id: .screenRecording,
-                status: .failed,
-                summary: "System audio not allowed.",
-                advice: [
-                    "1. In Settings > Privacy & Security > Screen & System Audio Recording, switch on SonoTwinApp.",
-                    "2. Then click Relaunch: macOS applies this permission only to a reopened app.",
-                    "3. Still red after the relaunch with the switch on? Click Reset permission and start again from 1."
-                ],
-                actions: [.openScreenRecordingSettings, .relaunch, .resetScreenRecordingGrant]
-            )
         }
+        // macOS applies this grant to a running app only after a relaunch, so the order is:
+        // switch on, relaunch, and only then suspect a grant left by an older signature.
+        return Step(
+            id: .screenRecording,
+            status: .failed,
+            summary: "System audio not allowed.",
+            advice: [
+                "1. Click Open Settings and switch on SonoTwinApp under Screen & System Audio Recording (confirm with Touch ID or your password). If macOS offers Quit & Reopen, choose Later.",
+                "2. Then click Relaunch: macOS applies this permission only to a reopened app.",
+                "3. Still red after the relaunch with the switch on? Click Reset permission and start again from 1."
+            ],
+            actions: [.openScreenRecordingSettings, .relaunch, .resetScreenRecordingGrant]
+        )
     }
 
     private static func transcriptionStep(_ inputs: Inputs) -> Step {

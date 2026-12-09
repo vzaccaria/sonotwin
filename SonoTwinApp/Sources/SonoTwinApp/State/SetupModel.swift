@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 
 /// Drives the guided setup: reads the live state into a `SetupDiagnosis`, applies the fixes
-/// the user picks and runs the short test recording.
+/// the user picks and runs the short capture test.
 @MainActor
 @Observable
 final class SetupModel {
@@ -20,35 +20,47 @@ final class SetupModel {
     private(set) var testResult: TestResult?
 
     private let state: RecordingState
-    private var screenRecordingSettingsOpened = false
-    private var transcriptionHealthy: Bool?
+    /// The last host check and the host it was for: a different host is unchecked.
+    private var hostCheck: (host: String, healthy: Bool, error: String?)?
+    private var signatureError: String?
     private var pollTask: Task<Void, Never>?
 
     static let testSeconds = 5
-    /// A peak below this is silence (meter scale 0...1).
-    static let silencePeak: Float = 0.01
+    /// A peak below this (about -36 dBFS on the meter's -60...0 dB scale) is room noise, not
+    /// speech or playback.
+    static let silencePeak: Float = 0.4
 
     init(state: RecordingState) {
         self.state = state
-        diagnosis = SetupDiagnosis(Self.inputs(state: state, settingsOpened: false, healthy: nil))
+        let signatureError = AppIntegrity.signatureError()
+        self.signatureError = signatureError
+        diagnosis = SetupDiagnosis(Self.inputs(state: state, signatureError: signatureError, hostCheck: nil))
     }
 
     var isComplete: Bool { diagnosis.isComplete }
 
-    func refresh() {
-        state.permissionManager.refreshQuietly()
-        diagnosis = SetupDiagnosis(
-            Self.inputs(state: state, settingsOpened: screenRecordingSettingsOpened, healthy: transcriptionHealthy)
-        )
+    /// The capture test needs only the two grants and a sound app, not the transcription host.
+    var canTest: Bool {
+        diagnosis.step(.microphone)?.status == .ok
+            && diagnosis.step(.screenRecording)?.status == .ok
+            && diagnosis.step(.app)?.status != .failed
+            && state.canStartRecording
     }
 
-    /// Full check, including the transcription host; run when the window opens.
+    func refresh() {
+        state.permissionManager.refreshQuietly()
+        diagnosis = SetupDiagnosis(Self.inputs(state: state, signatureError: signatureError, hostCheck: hostCheck))
+    }
+
+    /// Full check, including ScreenCaptureKit, the signature and the transcription host; run
+    /// when the window opens.
     func checkEverything() async {
+        signatureError = AppIntegrity.signatureError()
         await state.permissionManager.refreshPermissions()
         await checkHost()
     }
 
-    /// Re-reads the state every second until `stopPolling`.
+    /// Re-reads the state every second until `stopPolling`; the window's owner calls both.
     func startPolling() {
         guard pollTask == nil else { return }
         pollTask = Task { [weak self] in
@@ -72,106 +84,86 @@ final class SetupModel {
             Task { _ = await permissions.requestMicrophonePermission(); refresh() }
         case .openMicrophoneSettings:
             permissions.openSystemSettings(for: "microphone")
-        case .requestScreenRecording, .openScreenRecordingSettings:
+        case .openScreenRecordingSettings:
             // Asking first puts SonoTwinApp in the Settings list, so the user has a switch to
             // turn on; then show the pane in case macOS did not.
             _ = CGRequestScreenCaptureAccess()
             permissions.openSystemSettings(for: "screenRecording")
-            screenRecordingSettingsOpened = true
         case .relaunch:
             relaunch()
         case .resetMicrophoneGrant:
-            reset(.microphone)
+            Task { await reset(.microphone) }
         case .resetScreenRecordingGrant:
-            reset(.screenRecording)
+            Task { await reset(.screenRecording) }
         case .checkTranscriptionHost:
             Task { await checkHost() }
         }
         refresh()
     }
 
-    /// Records `testSeconds` of both sources to a temporary file, audio only, and reports the
-    /// sources that stayed silent. The recording settings are restored afterwards.
     func runTest() async {
-        guard state.canStartRecording, !isTesting else {
-            testResult = .failed("SonoTwin is busy: stop the current recording first.")
-            return
-        }
+        guard !isTesting else { return }
         isTesting = true
         testResult = nil
         defer { isTesting = false }
-
-        let saved = (state.recordSystemAudio, state.recordMicrophone, state.transcriptionEnabled, state.duration)
-        defer {
-            state.recordSystemAudio = saved.0
-            state.recordMicrophone = saved.1
-            state.transcriptionEnabled = saved.2
-            state.duration = saved.3
-        }
-        state.recordSystemAudio = true
-        state.recordMicrophone = true
-        state.transcriptionEnabled = false
-        state.duration = TimeInterval(Self.testSeconds)
-
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("sonotwin-setup-test-\(UUID().uuidString).wav")
-        defer { try? FileManager.default.removeItem(at: url) }
         do {
-            try await state.startRecording(outputPath: url)
+            let peaks = try await state.runCaptureTest(seconds: Self.testSeconds)
+            var silent: [TranscriptionSource] = []
+            if peaks.system < Self.silencePeak { silent.append(.system) }
+            if peaks.microphone < Self.silencePeak { silent.append(.microphone) }
+            testResult = silent.isEmpty ? .passed : .silent(silent)
         } catch {
             testResult = .failed(error.localizedDescription)
-            return
         }
-
-        var systemPeak: Float = 0
-        var microphonePeak: Float = 0
-        while state.isRecording {
-            systemPeak = max(systemPeak, state.systemAudioPeak)
-            microphonePeak = max(microphonePeak, state.microphonePeak)
-            try? await Task.sleep(for: .milliseconds(100))
-        }
-        if let error = state.recordingError {
-            testResult = .failed(error)
-            return
-        }
-        var silent: [TranscriptionSource] = []
-        if systemPeak < Self.silencePeak { silent.append(.system) }
-        if microphonePeak < Self.silencePeak { silent.append(.microphone) }
-        testResult = silent.isEmpty ? .passed : .silent(silent)
     }
 
     private func checkHost() async {
-        guard state.transcriptionEnabled else {
-            refresh()
-            return
-        }
+        defer { refresh() }
+        guard state.transcriptionEnabled else { return }
         isCheckingHost = true
         defer { isCheckingHost = false }
-        await state.checkTranscriptionServer()
-        transcriptionHealthy = state.transcriptionSnapshot.serverHealthy
-        refresh()
+        hostCheck = await Self.hostCheck(state: state)
     }
 
-    private func reset(_ grant: PermissionManager.Grant) {
+    /// Checks the configured host now, or reports the live session's health while SonoTwin
+    /// is recording or finishing a transcript (it then must not reconfigure the client).
+    private static func hostCheck(state: RecordingState) async -> (host: String, healthy: Bool, error: String?) {
+        let host = state.transcriptionHost
+        if !state.isRecording, !state.canCancelTranscription {
+            await state.checkTranscriptionServer()
+        }
+        let healthy = state.transcriptionConfigurationError == nil && state.transcriptionSnapshot.serverHealthy
+        return (host, healthy, healthy ? nil : state.transcriptionError)
+    }
+
+    private func reset(_ grant: PermissionManager.Grant) async {
+        guard !state.isRecording, !state.isTestingCapture else {
+            actionError = "Stop the recording before resetting a permission."
+            return
+        }
         do {
-            try state.permissionManager.resetGrant(grant)
-            screenRecordingSettingsOpened = false
+            try await state.permissionManager.resetGrant(grant)
         } catch {
             actionError = error.localizedDescription
         }
+        refresh()
     }
 
     /// Reopens SonoTwin so macOS applies a screen recording grant. Refused while recording.
     private func relaunch() {
-        guard !state.isRecording, !state.isStarting else {
+        guard !state.isRecording, !state.isStarting, !state.isTestingCapture else {
             actionError = "Stop the recording before relaunching."
             return
         }
-        let bundlePath = Bundle.main.bundleURL.path
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        // Wait for this instance to exit, then open the bundle again.
-        process.arguments = ["-c", "while /bin/kill -0 \(ProcessInfo.processInfo.processIdentifier) 2>/dev/null; do sleep 0.2; done; /usr/bin/open \"$0\"", bundlePath]
+        // Wait for this instance to exit, then open the bundle again; the path is `$0`, never
+        // part of the script.
+        process.arguments = [
+            "-c",
+            "while /bin/kill -0 \(ProcessInfo.processInfo.processIdentifier) 2>/dev/null; do sleep 0.2; done; /usr/bin/open \"$0\"",
+            Bundle.main.bundleURL.path
+        ]
         do {
             try process.run()
         } catch {
@@ -181,29 +173,28 @@ final class SetupModel {
         NSApp.terminate(nil)
     }
 
-    /// The setup checks as `sonotwin-ctl doctor` sees them: full permission check and, unless
-    /// SonoTwin is busy, a transcription host check.
+    /// The setup checks as `sonotwin-ctl doctor` sees them.
     static func diagnose(state: RecordingState) async -> SetupDiagnosis {
         await state.permissionManager.refreshPermissions()
-        var healthy: Bool?
-        if state.transcriptionEnabled, !state.isRecording, !state.canCancelTranscription {
-            await state.checkTranscriptionServer()
-            healthy = state.transcriptionSnapshot.serverHealthy
-        }
-        return SetupDiagnosis(inputs(state: state, settingsOpened: false, healthy: healthy))
+        let check = state.transcriptionEnabled ? await hostCheck(state: state) : nil
+        return SetupDiagnosis(inputs(state: state, signatureError: AppIntegrity.signatureError(), hostCheck: check))
     }
 
-    private static func inputs(state: RecordingState, settingsOpened: Bool, healthy: Bool?) -> SetupDiagnosis.Inputs {
-        SetupDiagnosis.Inputs(
+    private static func inputs(
+        state: RecordingState,
+        signatureError: String?,
+        hostCheck: (host: String, healthy: Bool, error: String?)?
+    ) -> SetupDiagnosis.Inputs {
+        let current = hostCheck?.host == state.transcriptionHost ? hostCheck : nil
+        return SetupDiagnosis.Inputs(
             bundlePath: AppIntegrity.bundlePath,
-            signatureError: AppIntegrity.signatureError(),
+            signatureError: signatureError,
             microphone: state.permissionManager.microphonePermission,
             screenRecording: state.permissionManager.screenRecordingPermission,
-            screenRecordingSettingsOpened: settingsOpened,
             transcriptionEnabled: state.transcriptionEnabled,
             transcriptionHost: state.transcriptionHost,
-            transcriptionHealthy: healthy,
-            transcriptionError: healthy == false ? state.transcriptionError : nil
+            transcriptionHealthy: current?.healthy,
+            transcriptionError: current?.error
         )
     }
 }

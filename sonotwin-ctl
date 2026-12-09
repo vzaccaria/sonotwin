@@ -254,6 +254,11 @@ case "$1" in
     doctor)
         check_socket
         response=$(send_command '{"action":"doctor"}')
+        require_response "$response"
+        if [ "$(parse_response "$response" "setup")" = "null" ]; then
+            echo "Error: this SonoTwin does not know doctor: $(parse_response "$response" "error")" >&2
+            exit 1
+        fi
         "$PYTHON" -c '
 import json, sys
 data = json.loads(sys.stdin.read())

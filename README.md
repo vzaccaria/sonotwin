@@ -197,7 +197,7 @@ SonoTwinApp/Sources/SonoTwinApp/
 │   ├── PopoverContentView.swift  # Main popover layout
 │   ├── VUMeterView.swift         # Gradient meter with peak indicator
 │   ├── RecordingControlsView.swift
-│   └── PermissionStatusView.swift
+│   └── SetupView.swift           # Guided setup window
 │
 └── Socket/
     ├── SocketServer.swift        # Unix socket listener
@@ -274,10 +274,11 @@ SonoTwinApp/Sources/SonoTwinApp/
 - Shows server health, lifecycle, backlog, lag, last sequence, and actionable errors
 - Provides selectable paths plus Copy and Show in Finder actions for recording and transcript outputs
 
-**PermissionStatusView**
+**SetupView** (with `SetupModel` and `SetupDiagnosis`)
 
-- Green/yellow/red circles for each permission
-- "Grant" or "Settings" buttons based on state
+- One row per check: install and signature, microphone, system audio, transcription host
+- Ordered advice and buttons (Allow, Open Settings, Relaunch, Reset permission, Check)
+- Re-reads the state every second while open; ends with a 5 s capture test that saves nothing
 
 ### Socket Layer
 
@@ -312,7 +313,16 @@ SonoTwinApp/Sources/SonoTwinApp/
 
 // Drop the untranscribed backlog of the current or draining session
 {"action": "cancelTranscription"}
+
+// Setup checks (what `sonotwin-ctl doctor` prints)
+{"action": "doctor"}
 ```
+
+`doctor` answers `{"success": <all ok>, "setup": {"steps": [...]}}`, one step per
+check (`app`, `microphone`, `screenRecording`, `transcription`) with `status`
+(`ok`, `attention`, `failed`), `summary`, `advice` and `actions`. While SonoTwin
+records or finishes a transcript it reports the live session's host health
+instead of checking the host again.
 
 ### Responses
 

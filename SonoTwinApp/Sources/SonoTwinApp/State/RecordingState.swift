@@ -231,6 +231,7 @@ final class RecordingState {
         // This is cleaner than nested if statements.
         guard !isRecording, !isStopping else { return }
         guard !isStarting else { throw RecordingEngine.EngineError.alreadyStarted }
+        guard !isTestingCapture else { throw Self.captureTestInProgress }
         isStarting = true
         recordingError = nil
         defer { isStarting = false }
@@ -326,6 +327,51 @@ final class RecordingState {
         }
     }
 
+    /// The setup's test is running: no recording may start until it has finished.
+    private(set) var isTestingCapture = false
+
+    private static let captureTestInProgress = NSError(
+        domain: "RecordingState", code: 2,
+        userInfo: [NSLocalizedDescriptionKey: "The setup test recording is in progress"]
+    )
+
+    /// Records both sources for `seconds` to a temporary file that is then deleted, and returns
+    /// the loudest peak each one reached (meter scale 0...1). It is not a recording: it uses no
+    /// settings, starts no transcript and leaves the last recording's status alone. Starting a
+    /// recording is refused until it ends.
+    func runCaptureTest(seconds: Int) async throws -> (system: Float, microphone: Float) {
+        guard canStartRecording, !isTestingCapture else { throw Self.captureTestInProgress }
+        guard let engine = recordingEngine else {
+            throw NSError(domain: "RecordingState", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "Recording engine not initialized"])
+        }
+        isTestingCapture = true
+        defer { isTestingCapture = false }
+
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sonotwin-setup-test-\(UUID().uuidString).wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        _ = try await engine.startRecording(
+            to: url,
+            recordSystemAudio: true,
+            recordMicrophone: true,
+            microphoneDeviceID: microphoneDeviceID.isEmpty ? nil : microphoneDeviceID,
+            transcriptionPipelines: nil
+        )
+        var system: Float = 0
+        var microphone: Float = 0
+        for _ in 0..<(seconds * 10) {
+            try? await Task.sleep(for: .milliseconds(100))
+            system = max(system, systemAudioPeak)
+            microphone = max(microphone, microphonePeak)
+        }
+        if let failure = await engine.stopRecording() {
+            throw NSError(domain: "RecordingState", code: 3,
+                          userInfo: [NSLocalizedDescriptionKey: failure])
+        }
+        return (system, microphone)
+    }
+
     /// Stop the current recording and finalize the output file.
     func stopRecording(reason: StopReason = .requested) async {
         guard isRecording, !isStopping else { return }
@@ -389,6 +435,7 @@ final class RecordingState {
         !isRecording
             && !isStarting
             && !isStopping
+            && !isTestingCapture
             && (!transcriptionEnabled || !canCancelTranscription)
     }
 

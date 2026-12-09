@@ -80,15 +80,14 @@ final class PermissionManager {
     }
 
     /// Re-reads the grants without ScreenCaptureKit, which can raise a macOS prompt; cheap
-    /// enough to poll every second while the setup window is open. A screen recording grant
-    /// switched on in Settings shows here only after a relaunch.
+    /// enough to poll every second while the setup window is open. It only ever upgrades
+    /// screen recording: preflight can stay false for a grant ScreenCaptureKit accepts, so a
+    /// revoked grant shows at the next full `refreshPermissions`.
     func refreshQuietly() {
         refreshMicrophonePermission()
         if screenRecordingProbe.preflight() {
             screenRecordingPermission = .authorized
             screenRecordingDiagnostic = nil
-        } else if screenRecordingPermission == .authorized || screenRecordingPermission == .unknown {
-            screenRecordingPermission = .denied
         }
     }
 
@@ -99,14 +98,18 @@ final class PermissionManager {
 
     /// Forgets SonoTwin's decision for `grant`, so macOS asks again. Fixes a switch that is on
     /// in Settings but was stored for an older signature of the app.
-    func resetGrant(_ grant: Grant) throws {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
-        process.arguments = ["reset", grant.rawValue, Bundle.main.bundleIdentifier ?? "com.sonotwin.app"]
-        try process.run()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
-            throw NSError(domain: "PermissionManager", code: Int(process.terminationStatus),
+    func resetGrant(_ grant: Grant) async throws {
+        let bundleID = Bundle.main.bundleIdentifier ?? "com.sonotwin.app"
+        let status = try await Task.detached {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+            process.arguments = ["reset", grant.rawValue, bundleID]
+            try process.run()
+            process.waitUntilExit()
+            return process.terminationStatus
+        }.value
+        guard status == 0 else {
+            throw NSError(domain: "PermissionManager", code: Int(status),
                           userInfo: [NSLocalizedDescriptionKey: "tccutil reset \(grant.rawValue) failed"])
         }
         switch grant {

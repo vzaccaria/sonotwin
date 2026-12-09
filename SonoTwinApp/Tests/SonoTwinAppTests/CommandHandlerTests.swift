@@ -63,6 +63,37 @@ struct CommandHandlerTests {
         #expect(state.transcriptionLanguage == "it")
     }
 
+    /// The setup's capture test is not a recording: a start during it is refused, and it
+    /// changes neither the settings nor the last recording's status.
+    @Test @MainActor
+    func theSetupCaptureTestBlocksStartsAndLeavesTheRecordingStatusAlone() async throws {
+        let defaults = temporaryDefaults()
+        defer { defaults.removePersistentDomain(forName: defaultsSuiteName(defaults)) }
+        let state = RecordingState(userDefaults: defaults)
+        let engine = RecordingEngineStub()
+        state.setRecordingEngine(engine)
+        state.transcriptionEnabled = true
+        state.recordSystemAudio = false
+        let handler = CommandHandler(recordingState: state)
+
+        let test = Task { try await state.runCaptureTest(seconds: 1) }
+        try await Task.sleep(for: .milliseconds(200))
+        let refused = try JSONDecoder().decode(
+            CommandHandler.Response.self,
+            from: await handler.handle(Data(#"{"action":"start","output":"/tmp/never.wav"}"#.utf8))
+        )
+        _ = try await test.value
+
+        #expect(!refused.success)
+        #expect(refused.error == "The setup test recording is in progress")
+        #expect(state.transcriptionEnabled)
+        #expect(!state.recordSystemAudio)
+        #expect(state.outputPath == nil)
+        #expect(state.lastStop == nil)
+        #expect(await engine.counts() == .init(starts: 1, stops: 1))
+        #expect(state.canStartRecording)
+    }
+
     @Test @MainActor
     func startWithoutDurationRecordsUntilStoppedAfterATimedRecording() async throws {
         let defaults = temporaryDefaults()

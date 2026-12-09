@@ -37,9 +37,6 @@ struct SetupView: View {
         .padding(20)
         .frame(width: 520)
         .fixedSize(horizontal: false, vertical: true)
-        .task { await model.checkEverything() }
-        .onAppear { model.startPolling() }
-        .onDisappear { model.stopPolling() }
     }
 
     private var testSection: some View {
@@ -52,7 +49,7 @@ struct SetupView: View {
                     ProgressView().controlSize(.small)
                 } else {
                     Button("Record \(SetupModel.testSeconds) s") { Task { await model.runTest() } }
-                        .disabled(!model.isComplete)
+                        .disabled(!model.canTest)
                 }
             }
             Text(testText)
@@ -65,9 +62,9 @@ struct SetupView: View {
     private var testText: String {
         switch model.testResult {
         case nil:
-            return model.isComplete
-                ? "Play something (a video) and speak while it records; both sources must hear audio."
-                : "Available once the steps above are green."
+            return model.canTest
+                ? "Play something (a video) and speak while it records; both sources must hear audio. Nothing is saved."
+                : "Available once Microphone and System audio are green and SonoTwin is not recording."
         case .passed?:
             return "Both microphone and system audio recorded sound."
         case .silent(let sources)?:
@@ -139,7 +136,7 @@ private struct SetupStepRow: View {
 
     private func label(_ action: SetupDiagnosis.Action) -> String {
         switch action {
-        case .requestMicrophone, .requestScreenRecording: return "Allow"
+        case .requestMicrophone: return "Allow"
         case .openMicrophoneSettings, .openScreenRecordingSettings: return "Open Settings"
         case .relaunch: return "Relaunch"
         case .resetMicrophoneGrant, .resetScreenRecordingGrant: return "Reset permission"
