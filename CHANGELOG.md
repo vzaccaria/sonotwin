@@ -24,6 +24,8 @@
 - When one source stops delivering in a mixed recording, the WAV keeps
   growing with silence in its place instead of stalling until stop, and memory
   no longer grows with the outage.
+- The transcription server no longer uses whisper.cpp VAD, which dropped most
+  of a 30 s chunk of continuous speech.
 
 ## 0.1.0 — 2026-12-09
 

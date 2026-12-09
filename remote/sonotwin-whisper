@@ -7,7 +7,6 @@ LABEL=com.sonotwin.whisper-server
 PORT=${SONOTWIN_WHISPER_PORT:-8178}
 THREADS=${SONOTWIN_WHISPER_THREADS:-4}
 MODEL=${SONOTWIN_WHISPER_MODEL:-$HOME/Documents/WhisperCppModels/ggml-large-v3-turbo.bin}
-VAD_MODEL=${SONOTWIN_WHISPER_VAD_MODEL:-$HOME/Documents/WhisperCppModels/ggml-silero-v5.1.2.bin}
 SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10)
 
 usage() {
@@ -27,10 +26,10 @@ Environment:
   SONOTWIN_WHISPER_PORT     server port (default 8178)
   SONOTWIN_WHISPER_THREADS  CPU threads (default 4)
   SONOTWIN_WHISPER_MODEL    local model file to copy (default $MODEL)
-  SONOTWIN_WHISPER_VAD_MODEL  local Silero VAD model to copy (default $VAD_MODEL)
 
-The server runs with --max-context 0 and VAD: without them large-v3-turbo
-invents lines («Grazie.», other languages) on silence.
+The server runs with --max-context 0, so a hallucinated line does not feed the
+next window. It does not use whisper.cpp VAD: on continuous speech it dropped
+most of a 30 s chunk. SonoTwin skips silent chunks itself.
 EOF
 }
 
@@ -46,22 +45,19 @@ install() {
     local host=$1 ip
     ip=$(tailscale_ip "$host")
     [[ -n $ip ]] || { echo "error: $host is not a Tailscale peer" >&2; exit 1; }
-    local model
-    for model in "$MODEL" "$VAD_MODEL"; do
-        [[ -r $model ]] || { echo "error: model not readable: $model" >&2; exit 1; }
-        local name size remote_size
-        name=$(basename "$model")
-        size=$(stat -f %z "$model")
-        remote_size=$("${SSH[@]}" "$host" "mkdir -p ~/.local/share/sonotwin/models && stat -f %z ~/.local/share/sonotwin/models/$name 2>/dev/null || echo 0")
-        if [[ $remote_size != "$size" ]]; then
-            echo "copying $name to $host"
-            scp -q "$model" "$host:.local/share/sonotwin/models/$name"
-        fi
-    done
+    [[ -r $MODEL ]] || { echo "error: model not readable: $MODEL" >&2; exit 1; }
+    local name size remote_size
+    name=$(basename "$MODEL")
+    size=$(stat -f %z "$MODEL")
+    remote_size=$("${SSH[@]}" "$host" "mkdir -p ~/.local/share/sonotwin/models && stat -f %z ~/.local/share/sonotwin/models/$name 2>/dev/null || echo 0")
+    if [[ $remote_size != "$size" ]]; then
+        echo "copying $name to $host"
+        scp -q "$MODEL" "$host:.local/share/sonotwin/models/$name"
+    fi
 
-    "${SSH[@]}" "$host" bash -s -- "$LABEL" "$ip" "$PORT" "$THREADS" "$(basename "$MODEL")" "$(basename "$VAD_MODEL")" <<'REMOTE'
+    "${SSH[@]}" "$host" bash -s -- "$LABEL" "$ip" "$PORT" "$THREADS" "$name" <<'REMOTE'
 set -euo pipefail
-label=$1 ip=$2 port=$3 threads=$4 model_name=$5 vad_model_name=$6
+label=$1 ip=$2 port=$3 threads=$4 model_name=$5
 brew=/opt/homebrew/bin/brew
 [[ -x $brew ]] || { echo "error: Homebrew missing on host" >&2; exit 1; }
 [[ -x /opt/homebrew/bin/whisper-server ]] || "$brew" install whisper-cpp
@@ -84,8 +80,6 @@ cat > "$plist" <<EOF
         <string>--threads</string><string>$threads</string>
         <string>--no-language-probabilities</string>
         <string>--max-context</string><string>0</string>
-        <string>--vad</string>
-        <string>--vad-model</string><string>$HOME/.local/share/sonotwin/models/$vad_model_name</string>
     </array>
     <key>RunAtLoad</key><true/>
     <key>KeepAlive</key><true/>

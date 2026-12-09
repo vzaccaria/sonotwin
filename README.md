@@ -82,8 +82,11 @@ plain HTTP, encrypted by Tailscale's WireGuard tunnel; the app's Info.plist sets
 `NSAllowsArbitraryLoads` because App Transport Security's local-networking
 exception does not cover Tailscale's 100.64.0.0/10 addresses.
 
-The server runs with `--max-context 0` and Silero VAD, so silence does not turn
-into invented lines. When a transcribed recording starts, SonoTwin waits up to
+The server runs with `--max-context 0`, so an invented line on silence does not
+feed the next window; it does not use whisper.cpp VAD, which dropped most of a
+30 s chunk of continuous speech. SonoTwin skips silent chunks itself.
+
+When a transcribed recording starts, SonoTwin waits up to
 3 s for the host's `/health`; if the host does not answer, it records audio
 only and status shows why. Such a recording is transcribed afterwards by
 sending the WAV (converted to 16 kHz mono) to the same server's `/inference`.
