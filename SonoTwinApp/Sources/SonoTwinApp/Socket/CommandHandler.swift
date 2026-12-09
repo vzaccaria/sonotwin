@@ -34,6 +34,8 @@ struct CommandHandler {
         let backlog: Int
         let lagMilliseconds: Int64
         let error: String?
+        /// Chunks the host kept rejecting, left out of the transcript (see `session.json`).
+        let skippedChunks: Int
     }
 
     struct Response: Codable, Equatable {
@@ -236,7 +238,8 @@ struct CommandHandler {
                 lastCompletedSequence: snapshot.lastCompletedSequence,
                 backlog: snapshot.backlog,
                 lagMilliseconds: snapshot.lagMilliseconds,
-                error: recordingState.transcriptionError
+                error: recordingState.transcriptionError,
+                skippedChunks: snapshot.skippedChunks
             )
         )
     }

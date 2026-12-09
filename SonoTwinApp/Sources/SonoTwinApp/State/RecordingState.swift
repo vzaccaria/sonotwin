@@ -24,11 +24,12 @@ protocol TranscriptionRuntimeProtocol: Actor {
     ) async throws -> SourceTranscriptionPipelines
     func recoverSession(
         bundleURL: URL,
-        settings: TranscriptionRuntime.Settings
+        settings: TranscriptionRuntime.Settings?
     ) async throws -> TranscriptionRuntime.Snapshot
     func beginFinishingSession() -> TranscriptionRuntime.Snapshot
     func finishSession() async
     func cancelSession() async -> TranscriptionRuntime.Snapshot
+    func discardSession() async -> TranscriptionRuntime.Snapshot
     func snapshot() -> TranscriptionRuntime.Snapshot
     func shutdown() async
 }
@@ -203,7 +204,9 @@ final class RecordingState {
             transcriptionConfigurationError = nil
             let snapshot = try await transcriptionRuntime.recoverSession(
                 bundleURL: bundleURL,
-                settings: try transcriptionSettings()
+                // The session recorded its own host and language; the current settings only
+                // stand in for an older session that did not.
+                settings: try? transcriptionSettings()
             )
             updateTranscriptionStatus(snapshot)
         } catch {
@@ -286,7 +289,7 @@ final class RecordingState {
             if let transcriptionPipelines {
                 try? await transcriptionPipelines.finish()
                 if let transcriptionRuntime {
-                    updateTranscriptionStatus(await transcriptionRuntime.cancelSession())
+                    updateTranscriptionStatus(await transcriptionRuntime.discardSession())
                 }
                 sessionTranscriptionActive = false
                 if let newBundleURL {

@@ -2,10 +2,22 @@
 
 ## Unreleased
 
+### Added
+
+- Status counts the chunks the transcription host kept rejecting
+  (`transcription.skippedChunks`; `Skipped chunks` in `sonotwin-ctl status`).
+
+### Changed
+
+- An interrupted transcript resumes at launch with the host and language it
+  recorded even when no transcription host is configured now.
+
 ### Fixed
 
 - A source that resumes after a stall lines up exactly with the other in a
   mixed recording, placed by its capture time, instead of a buffer late.
+- After a recording fails to start, status no longer shows the paths of the
+  transcript session it discarded.
 
 ## 0.2.0 — 2026-12-09
 

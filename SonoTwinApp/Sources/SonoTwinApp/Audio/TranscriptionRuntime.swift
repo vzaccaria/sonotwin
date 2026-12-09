@@ -6,7 +6,9 @@ actor TranscriptionRuntime {
         let requestedLanguage: String
         /// How long to wait for `/health` before reporting the host unreachable. Recording waits
         /// for this check, then goes on audio-only if the host does not answer.
-        var startupTimeout: TimeInterval = 3
+        var startupTimeout: TimeInterval = Settings.defaultStartupTimeout
+
+        static let defaultStartupTimeout: TimeInterval = 3
     }
 
     enum State: String, Codable, Sendable {
@@ -34,6 +36,8 @@ actor TranscriptionRuntime {
         let backlog: Int
         let lagMilliseconds: Int64
         let error: String?
+        /// Chunks the host kept rejecting in this session (listed in `session.json`).
+        var skippedChunks = 0
 
         static let idle = Snapshot(
             state: .idle,
@@ -67,6 +71,7 @@ actor TranscriptionRuntime {
     private var backlog = 0
     private var lagMilliseconds: Int64 = 0
     private var lastCompletedSequence: Int?
+    private var skippedChunks = 0
     private var bundleURL: URL?
     private var transcriptURL: URL?
     private var jsonlURL: URL?
@@ -181,6 +186,7 @@ actor TranscriptionRuntime {
         self.backlog = 0
         self.lagMilliseconds = 0
         self.lastCompletedSequence = nil
+        self.skippedChunks = 0
         self.sessionError = nil
         self.sessionHadFailure = false
         self.sessionFinishing = false
@@ -194,10 +200,12 @@ actor TranscriptionRuntime {
         return sourcePipelines
     }
 
+    /// Resumes an interrupted session with the host and language it recorded. `settings` is
+    /// only the fallback for sessions whose recorded host is missing or no longer allowed.
     @discardableResult
     func recoverSession(
         bundleURL: URL,
-        settings: Settings
+        settings: Settings?
     ) async throws -> Snapshot {
         guard workerTask == nil, sessionDrainTask == nil, !sessionPreparing else {
             throw RuntimeError.sessionAlreadyActive
@@ -214,10 +222,13 @@ actor TranscriptionRuntime {
         let recordedURL = recorded.serverURL.flatMap {
             WhisperServerClient.serverURL(forHost: $0.absoluteString)
         }
+        guard let serverURL = recordedURL ?? settings?.serverURL else {
+            throw RuntimeError.noTranscriptionHost
+        }
         let sessionSettings = Settings(
-            serverURL: recordedURL ?? settings.serverURL,
+            serverURL: serverURL,
             requestedLanguage: recorded.requestedLanguage,
-            startupTimeout: settings.startupTimeout
+            startupTimeout: settings?.startupTimeout ?? Settings.defaultStartupTimeout
         )
         try await ensureServer(settings: sessionSettings)
         guard let client else {
@@ -283,6 +294,25 @@ actor TranscriptionRuntime {
         _ = beginFinishingSession()
         let drainTask = sessionDrainTask
         await drainTask?.value
+    }
+
+    /// Cancels a session that never recorded anything (its recording failed to start) and
+    /// forgets its outputs, whose bundle the caller deletes.
+    func discardSession() async -> Snapshot {
+        if workerTask != nil {
+            await interrupt(.cancel)
+        }
+        state = .idle
+        bundleURL = nil
+        transcriptURL = nil
+        jsonlURL = nil
+        lastCompletedSequence = nil
+        skippedChunks = 0
+        backlog = 0
+        lagMilliseconds = 0
+        sessionError = nil
+        publishSnapshot()
+        return makeSnapshot()
     }
 
     /// Drops the chunks not yet transcribed and ends the session as cancelled. The request in
@@ -588,6 +618,7 @@ actor TranscriptionRuntime {
         jsonlURL = snapshot.jsonlURL
         lastCompletedSequence = snapshot.lastSequence
         lagMilliseconds = snapshot.lagMilliseconds
+        skippedChunks = snapshot.skippedChunkCount
         if state == .active || state == .lagging {
             state = backlog > 2 || lagMilliseconds > Self.laggingThresholdMilliseconds ? .lagging : .active
         }
@@ -623,7 +654,8 @@ actor TranscriptionRuntime {
             lastCompletedSequence: lastCompletedSequence,
             backlog: backlog,
             lagMilliseconds: lagMilliseconds,
-            error: sessionError
+            error: sessionError,
+            skippedChunks: skippedChunks
         )
     }
 
@@ -646,9 +678,12 @@ actor TranscriptionRuntime {
         case noSources
         case invalidLanguage
         case serverUnavailable
+        case noTranscriptionHost
 
         var errorDescription: String? {
             switch self {
+            case .noTranscriptionHost:
+                return "Enter the transcription host to resume the interrupted transcript"
             case .sessionAlreadyActive:
                 return "A transcription session is already active"
             case .noSources:

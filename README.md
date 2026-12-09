@@ -329,6 +329,10 @@ to the phone), a mixed recording continues with silence for that source; a
 microphone-only recording stops growing until the device returns. Both show the
 warning. After a recording ends, `"stoppedReason"` (`requested`, `duration`,
 `writeError`, `quit`) and `"stoppedAt"` (ISO 8601) say why and when.
+`transcription.skippedChunks` counts chunks the host kept rejecting; their audio
+is in the WAV but not in the transcript (`sonotwin-ctl status` shows `Skipped
+chunks`). An interrupted transcript resumes at launch with the host and language
+it recorded, even if no host is configured now.
 
 A successful `stop` response has `"recording": false` as soon as the WAV is
 finalized. Its transcription state may remain `"draining"` with a non-zero

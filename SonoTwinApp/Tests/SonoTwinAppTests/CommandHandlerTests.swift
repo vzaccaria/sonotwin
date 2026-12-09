@@ -318,6 +318,49 @@ struct CommandHandlerTests {
             atPath: fixture.root.appendingPathComponent("next.sonotwin").path
         ))
         #expect(state.canStartRecording)
+        // Status does not point at the discarded session's deleted bundle.
+        #expect(state.transcriptionSnapshot.bundleURL == nil)
+        #expect(state.transcriptionSnapshot.transcriptURL == nil)
+    }
+
+    @Test @MainActor
+    func resumesAtLaunchWithTheSessionsHostEvenWhenNoHostIsConfigured() async throws {
+        guard FileManager.default.isExecutableFile(atPath: "/usr/bin/python3") else { return }
+        let fixture = try FakeWhisperFixture()
+        defer { fixture.remove() }
+        let defaults = temporaryDefaults()
+        defer { defaults.removePersistentDomain(forName: defaultsSuiteName(defaults)) }
+
+        let bundleURL = fixture.root.appendingPathComponent("interrupted.sonotwin")
+        let store = try TranscriptSessionStore(
+            configuration: .init(
+                bundleURL: bundleURL,
+                recordingURL: fixture.root.appendingPathComponent("interrupted.wav"),
+                serverURL: fixture.serverURL,
+                requestedLanguage: "auto"
+            )
+        )
+        try await store.setLifecycle(.incomplete, error: "interrupted")
+        let chunk = bundleURL.appendingPathComponent(
+            "chunks/system/000000_000000000000_000000010000.wav"
+        )
+        try FileManager.default.createDirectory(
+            at: chunk.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try Data("RIFF".utf8).write(to: chunk)
+        defaults.set(bundleURL.path, forKey: RecordingState.activeTranscriptionBundlePathKey)
+
+        let state = RecordingState(userDefaults: defaults)
+        state.transcriptionHost = ""
+        let runtime = TranscriptionRuntime()
+        state.setTranscriptionRuntime(runtime)
+        await state.recoverTranscriptionSession()
+        await runtime.finishSession()
+
+        #expect(state.transcriptionConfigurationError == nil)
+        #expect((await runtime.snapshot()).state == .complete)
+        #expect(fixture.inferenceRequestCount == 1)
     }
 
     @Test @MainActor
@@ -429,7 +472,7 @@ private actor TranscriptionRuntimeStub: TranscriptionRuntimeProtocol {
 
     func recoverSession(
         bundleURL: URL,
-        settings: TranscriptionRuntime.Settings
+        settings: TranscriptionRuntime.Settings?
     ) async throws -> TranscriptionRuntime.Snapshot {
         current
     }
@@ -458,6 +501,10 @@ private actor TranscriptionRuntimeStub: TranscriptionRuntimeProtocol {
             error: nil
         )
         return current
+    }
+
+    func discardSession() async -> TranscriptionRuntime.Snapshot {
+        current
     }
 
     func snapshot() -> TranscriptionRuntime.Snapshot {

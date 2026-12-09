@@ -78,6 +78,7 @@ actor TranscriptSessionStore {
         let transcribedChunkCount: Int
         let lagMilliseconds: Int64
         let error: String?
+        let skippedChunkCount: Int
     }
 
     private struct AudioFormat: Codable {
@@ -418,7 +419,8 @@ actor TranscriptSessionStore {
             producedChunkCount: produced,
             transcribedChunkCount: transcribed,
             lagMilliseconds: max(0, lag),
-            error: manifest.error
+            error: manifest.error,
+            skippedChunkCount: manifest.skippedChunks?.count ?? 0
         )
     }
 

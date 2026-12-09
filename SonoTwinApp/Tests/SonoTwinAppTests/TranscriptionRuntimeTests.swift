@@ -315,7 +315,9 @@ struct TranscriptionRuntimeTests {
         _ = try await runtime.recoverSession(bundleURL: bundleURL, settings: fixture.settings())
         await runtime.finishSession()
 
-        #expect((await runtime.snapshot()).state == .complete)
+        let completed = await runtime.snapshot()
+        #expect(completed.state == .complete)
+        #expect(completed.skippedChunks == 2)
         #expect(fixture.failedRequestCount == 6)
         let manifest = try manifest(of: bundleURL)
         #expect(manifest["lifecycle"] as? String == "complete")

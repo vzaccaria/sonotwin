@@ -83,6 +83,10 @@ format_transcription() {
     if [ "$backlog" != "null" ] && [ "$backlog" -gt 0 ] 2>/dev/null; then
         echo "Backlog: $backlog chunks"
     fi
+    local skipped=$(parse_response "$response" "transcription.skippedChunks")
+    if [ "$skipped" != "null" ] && [ "$skipped" -gt 0 ] 2>/dev/null; then
+        echo "Skipped chunks: $skipped (rejected by the host, missing from the transcript)"
+    fi
     if [ "$lag" != "null" ] && [ "$lag" -gt 0 ] 2>/dev/null; then
         printf "Lag: %.1fs\n" "$("$PYTHON" -c "print($lag / 1000)")"
     fi
