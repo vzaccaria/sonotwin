@@ -117,9 +117,12 @@ final class SystemAudioCapture: NSObject, @unchecked Sendable, SCStreamDelegate 
                           userInfo: [NSLocalizedDescriptionKey: "Failed to create SCStream"])
         }
 
-        // Add ourselves as the audio output handler.
-        // .userInitiated QoS ensures timely processing.
-        try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: .global(qos: .userInitiated))
+        // A serial queue: buffers must reach the recording in capture order.
+        try stream.addStreamOutput(
+            self,
+            type: .audio,
+            sampleHandlerQueue: DispatchQueue(label: "com.sonotwin.system-audio", qos: .userInitiated)
+        )
 
         // Start the capture (async operation).
         try await stream.startCapture()

@@ -52,6 +52,16 @@ actor RecordingEngine {
     private var writeFailureCallback: (@Sendable (String) -> Void)?
     private var writeFailureReported = false
 
+    /// A capture buffer with the uptime at which its callback ran.
+    private struct CapturedBuffer: @unchecked Sendable {
+        let buffer: AVAudioPCMBuffer
+        let capturedAtNanoseconds: UInt64
+    }
+
+    /// One ordered feed per source; `tearDown` drains them before finalizing the WAV.
+    private var feeds: [AsyncStream<CapturedBuffer>.Continuation] = []
+    private var feedConsumers: [Task<Void, Never>] = []
+
     enum EngineError: Error, LocalizedError {
         case alreadyStarted
 
@@ -145,76 +155,24 @@ actor RecordingEngine {
         var microphoneName: String?
 
         if needsMixing {
-            // MARK: Combined Mode (System + Mic)
             // Create a mixer to combine both streams.
-            let newMixer = AudioMixer(writer: newWriter)
-            self.mixer = newMixer
-
-            // Setup system audio capture with callback.
-            // [weak self] prevents retain cycles.
+            self.mixer = AudioMixer(writer: newWriter)
+        }
+        if recordSystemAudio {
             let sysCapture = SystemAudioCapture()
-            sysCapture.onSamples = { [weak self] buffer in
-                let capturedAt = DispatchTime.now().uptimeNanoseconds
-                Task { [weak self] in
-                    await self?.handleSystemSamples(
-                        buffer,
-                        mixing: true,
-                        capturedAtNanoseconds: capturedAt
-                    )
-                }
-            }
-
-            // Setup microphone capture.
-            let micCap = MicrophoneCapture(deviceID: microphoneDeviceID)
-            micCap.onSamples = { [weak self] buffer in
-                let capturedAt = DispatchTime.now().uptimeNanoseconds
-                Task { [weak self] in
-                    await self?.handleMicSamples(
-                        buffer,
-                        mixing: true,
-                        capturedAtNanoseconds: capturedAt
-                    )
-                }
-            }
-
+            sysCapture.onSamples = makeFeed(.system, mixing: needsMixing)
             self.systemCapture = sysCapture
-            self.micCapture = micCap
-
-            // Start both captures.
-            try await sysCapture.start()
-            microphoneName = try micCap.start()
-
-        } else if recordSystemAudio {
-            // MARK: System Audio Only
-            let sysCapture = SystemAudioCapture()
-            sysCapture.onSamples = { [weak self] buffer in
-                let capturedAt = DispatchTime.now().uptimeNanoseconds
-                Task { [weak self] in
-                    await self?.handleSystemSamples(
-                        buffer,
-                        mixing: false,
-                        capturedAtNanoseconds: capturedAt
-                    )
-                }
-            }
-            self.systemCapture = sysCapture
-            try await sysCapture.start()
-
-        } else if recordMicrophone {
-            // MARK: Microphone Only
+        }
+        if recordMicrophone {
             let micCap = MicrophoneCapture(deviceID: microphoneDeviceID)
-            micCap.onSamples = { [weak self] buffer in
-                let capturedAt = DispatchTime.now().uptimeNanoseconds
-                Task { [weak self] in
-                    await self?.handleMicSamples(
-                        buffer,
-                        mixing: false,
-                        capturedAtNanoseconds: capturedAt
-                    )
-                }
-            }
+            micCap.onSamples = makeFeed(.microphone, mixing: needsMixing)
             self.micCapture = micCap
-            microphoneName = try micCap.start()
+        }
+        if let systemCapture {
+            try await systemCapture.start()
+        }
+        if let micCapture {
+            microphoneName = try micCapture.start()
         }
 
         isRecording = true
@@ -243,6 +201,16 @@ actor RecordingEngine {
             await sysCapture.stop()
         }
         micCapture?.stop()
+
+        // Let every buffer already captured reach the mixer and writer before finalizing.
+        for feed in feeds {
+            feed.finish()
+        }
+        for consumer in feedConsumers {
+            await consumer.value
+        }
+        feeds.removeAll()
+        feedConsumers.removeAll()
 
         // Flush any remaining buffered audio.
         // This is critical - without it, the last samples are lost!
@@ -283,7 +251,45 @@ actor RecordingEngine {
     }
 
     // MARK: - Audio Sample Handlers
-    // Called from audio capture callbacks via Task.
+
+    /// Returns the capture callback for `source`. The capture thread only enqueues; a single
+    /// consumer hands buffers to the actor in the order they were captured.
+    private func makeFeed(
+        _ source: TranscriptionSource,
+        mixing: Bool
+    ) -> (AVAudioPCMBuffer) -> Void {
+        let (stream, continuation) = AsyncStream<CapturedBuffer>.makeStream(
+            bufferingPolicy: .unbounded
+        )
+        feeds.append(continuation)
+        feedConsumers.append(Task { [weak self] in
+            for await captured in stream {
+                guard let self else { return }
+                switch source {
+                case .system:
+                    await self.handleSystemSamples(
+                        captured.buffer,
+                        mixing: mixing,
+                        capturedAtNanoseconds: captured.capturedAtNanoseconds
+                    )
+                case .microphone:
+                    await self.handleMicSamples(
+                        captured.buffer,
+                        mixing: mixing,
+                        capturedAtNanoseconds: captured.capturedAtNanoseconds
+                    )
+                }
+            }
+        })
+        return { buffer in
+            continuation.yield(
+                CapturedBuffer(
+                    buffer: buffer,
+                    capturedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
+                )
+            )
+        }
+    }
 
     private func handleSystemSamples(
         _ buffer: AVAudioPCMBuffer,
