@@ -274,6 +274,53 @@ struct CommandHandlerTests {
     }
 
     @Test @MainActor
+    func aFailedStartKeepsTheEarlierUnfinishedSessionResumable() async throws {
+        guard FileManager.default.isExecutableFile(atPath: "/usr/bin/python3") else { return }
+        let fixture = try FakeWhisperFixture()
+        defer { fixture.remove() }
+        let defaults = temporaryDefaults()
+        defer { defaults.removePersistentDomain(forName: defaultsSuiteName(defaults)) }
+
+        // An earlier session left unfinished, with one chunk still to transcribe.
+        let previous = fixture.root.appendingPathComponent("earlier.sonotwin")
+        let store = try TranscriptSessionStore(
+            configuration: .init(
+                bundleURL: previous,
+                recordingURL: fixture.root.appendingPathComponent("earlier.wav"),
+                serverURL: fixture.serverURL,
+                requestedLanguage: "auto"
+            )
+        )
+        try await store.setLifecycle(.incomplete, error: "interrupted")
+        let pendingChunk = previous.appendingPathComponent(
+            "chunks/system/000000_000000000000_000000010000.wav"
+        )
+        try FileManager.default.createDirectory(
+            at: pendingChunk.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try Data("RIFF".utf8).write(to: pendingChunk)
+        defaults.set(previous.path, forKey: RecordingState.activeTranscriptionBundlePathKey)
+
+        let state = RecordingState(userDefaults: defaults)
+        state.transcriptionEnabled = true
+        state.transcriptionHost = fixture.serverURL.absoluteString
+        state.setRecordingEngine(RecordingEngineStub(failStart: true))
+        state.setTranscriptionRuntime(TranscriptionRuntime())
+
+        await #expect(throws: (any Error).self) {
+            try await state.startRecording(outputPath: fixture.root.appendingPathComponent("next.wav"))
+        }
+
+        #expect(defaults.string(forKey: RecordingState.activeTranscriptionBundlePathKey) == previous.path)
+        #expect(FileManager.default.fileExists(atPath: pendingChunk.path))
+        #expect(!FileManager.default.fileExists(
+            atPath: fixture.root.appendingPathComponent("next.sonotwin").path
+        ))
+        #expect(state.canStartRecording)
+    }
+
+    @Test @MainActor
     func freshSettingsDefaultToAutomaticLanguageDetection() {
         let defaults = temporaryDefaults()
         defer { defaults.removePersistentDomain(forName: defaultsSuiteName(defaults)) }
@@ -316,6 +363,13 @@ private actor RecordingEngineStub: RecordingEngineProtocol {
 
     private var startCount = 0
     private var stopCount = 0
+    private let failStart: Bool
+
+    init(failStart: Bool = false) {
+        self.failStart = failStart
+    }
+
+    struct StartFailed: Error {}
 
     func startRecording(
         to outputURL: URL,
@@ -325,11 +379,13 @@ private actor RecordingEngineStub: RecordingEngineProtocol {
         transcriptionPipelines: SourceTranscriptionPipelines?
     ) async throws -> String? {
         startCount += 1
+        if failStart { throw StartFailed() }
         return nil
     }
 
-    func stopRecording() async {
+    func stopRecording() async -> String? {
         stopCount += 1
+        return nil
     }
 
     func counts() -> Counts {

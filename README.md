@@ -87,9 +87,10 @@ reach it and nothing else can. The server has no authentication. Requests are
 plain HTTP, encrypted by Tailscale's WireGuard tunnel; the app's Info.plist sets
 `NSAllowsArbitraryLoads` because App Transport Security's local-networking
 exception does not cover Tailscale's 100.64.0.0/10 addresses. In exchange the
-app accepts plain `http` only for Tailscale addresses (100.64.0.0/10,
-`*.ts.net`, single-label MagicDNS names) and localhost; any other host needs an
-`https://` URL.
+app accepts plain `http` only for Tailscale addresses (100.64.0.0/10 IPs and
+`*.ts.net` names) and localhost; short names are refused because the resolver
+may answer them from the LAN. Any other host needs an `https://` URL. A resumed
+session whose recorded host fails this rule uses the current host instead.
 
 The server runs with `--max-context 0`, so an invented line on silence does not
 feed the next window; it does not use whisper.cpp VAD, which dropped most of a

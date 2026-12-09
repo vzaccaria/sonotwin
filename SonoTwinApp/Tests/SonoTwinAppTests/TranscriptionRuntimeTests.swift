@@ -364,6 +364,36 @@ struct TranscriptionRuntimeTests {
     }
 
     @Test
+    func keepsTryingForTheFullAllowanceAfterAStopDuringAnOutage() async throws {
+        guard FileManager.default.isExecutableFile(atPath: "/usr/bin/python3") else { return }
+        let fixture = try FakeWhisperFixture()
+        defer { fixture.remove() }
+        var policy = Self.fastRetry
+        policy.drainGiveUpAfter = 0.8
+        let runtime = TranscriptionRuntime(retryPolicy: policy)
+        let pipelines = try await runtime.startSession(
+            recordingURL: fixture.root.appendingPathComponent("outage.wav"),
+            sources: [.system],
+            settings: fixture.settings()
+        )
+
+        // The host goes down during the recording and stays down past the allowance.
+        try fixture.failNextRequests(1_000)
+        #expect(pipelines.append(stereoPCM(seconds: 9), source: .system, firstSampleMilliseconds: 0))
+        try await Task.sleep(nanoseconds: 1_200_000_000)
+        #expect((await runtime.snapshot()).state == .reconnecting)
+
+        try await pipelines.finish()
+        let stoppedAt = Date()
+        await runtime.finishSession()
+
+        // The allowance runs from the stop, not from the first failure 1.2 s earlier.
+        #expect(Date().timeIntervalSince(stoppedAt) >= 0.7)
+        #expect((await runtime.snapshot()).state == .failed)
+        await runtime.shutdown()
+    }
+
+    @Test
     func stopsDrainingWhenTheHostStaysDownAndResumesLater() async throws {
         guard FileManager.default.isExecutableFile(atPath: "/usr/bin/python3") else { return }
         let fixture = try FakeWhisperFixture()

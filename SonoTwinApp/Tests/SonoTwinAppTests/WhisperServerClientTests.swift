@@ -166,10 +166,13 @@ struct WhisperServerClientTests {
 
     @Test(arguments: [
         ("100.97.172.27", "http://100.97.172.27:8178"),
-        (" mini ", "http://mini:8178"),
-        ("mini:9000", "http://mini:9000"),
-        ("http://mini:9000/inference?x=1", "http://mini:9000"),
+        (" 100.97.172.27 ", "http://100.97.172.27:8178"),
+        ("100.97.172.27:9000", "http://100.97.172.27:9000"),
+        ("http://100.97.172.27:9000/inference?x=1", "http://100.97.172.27:9000"),
         ("https://mini", "https://mini:8178"),
+        // Short names may resolve through the LAN rather than MagicDNS.
+        ("mini", nil),
+        ("134744072", nil),
         ("", nil),
         ("ftp://mini", nil),
         ("http://", nil),

@@ -184,16 +184,21 @@ actor RecordingEngine {
     }
 
     /// Stop recording and finalize output file.
-    func stopRecording() async {
-        guard isRecording else { return }
+    /// - Returns: Why the WAV is incomplete (a write failure, including one while draining or
+    ///   finalizing), or nil when it was written in full.
+    @discardableResult
+    func stopRecording() async -> String? {
+        guard isRecording else { return nil }
 
         // Mark as not recording first to stop the level update loop.
         isRecording = false
-        await tearDown(finishPipelines: true)
+        return await tearDown(finishPipelines: true)
     }
 
     /// Stops every started capture, flushes and finalizes the WAV and resets session state.
-    private func tearDown(finishPipelines: Bool) async {
+    /// Returns the WAV's write or finalize failure, if any.
+    @discardableResult
+    private func tearDown(finishPipelines: Bool) async -> String? {
         // Stop captures.
         if let sysCapture = systemCapture {
             await sysCapture.stop()
@@ -215,7 +220,12 @@ actor RecordingEngine {
         mixer?.flush()
 
         // Finalize the WAV file (updates header with actual size).
-        try? writer?.finalize()
+        var failure = writer?.failure
+        do {
+            try writer?.finalize()
+        } catch {
+            failure = failure ?? error.localizedDescription
+        }
 
         if finishPipelines, let sourceTranscriptionPipelines {
             do {
@@ -246,6 +256,7 @@ actor RecordingEngine {
         // Reset meters to zero.
         systemMeter.reset()
         micMeter.reset()
+        return failure
     }
 
     // MARK: - Audio Sample Handlers

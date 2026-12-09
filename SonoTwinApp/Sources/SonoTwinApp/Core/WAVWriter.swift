@@ -172,6 +172,8 @@ final class WAVWriter: @unchecked Sendable {
             dataSize += UInt64(samples.count)
             if dataSize - headerDataSize >= headerUpdateBytes {
                 try writeSizes()
+                // Durable on disk, so a power loss also leaves a playable file.
+                try fileHandle.synchronize()
                 try fileHandle.seekToEnd()
             }
         } catch {

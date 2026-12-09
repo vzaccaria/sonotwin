@@ -74,6 +74,11 @@ actor TranscriptionRuntime {
     private var sessionHadFailure = false
     /// True once the recording stopped and the session only drains its queue.
     private var sessionFinishing = false
+    /// When the recording stopped; the post-stop retry allowance runs from here.
+    private var finishingSince: Date?
+    /// Set across the awaits of `startSession`/`recoverSession`, so the two cannot interleave
+    /// (a start during launch recovery would install a second session).
+    private var sessionPreparing = false
     /// Why the current session stops before its queue is empty, if it does.
     private var interruption: Interruption?
     private let retryPolicy: RetryPolicy
@@ -121,9 +126,11 @@ actor TranscriptionRuntime {
         sources: Set<TranscriptionSource>,
         settings: Settings
     ) async throws -> SourceTranscriptionPipelines {
-        guard workerTask == nil, sessionDrainTask == nil else {
+        guard workerTask == nil, sessionDrainTask == nil, !sessionPreparing else {
             throw RuntimeError.sessionAlreadyActive
         }
+        sessionPreparing = true
+        defer { sessionPreparing = false }
         guard !sources.isEmpty else {
             throw RuntimeError.noSources
         }
@@ -177,6 +184,8 @@ actor TranscriptionRuntime {
         self.sessionError = nil
         self.sessionHadFailure = false
         self.sessionFinishing = false
+        self.finishingSince = nil
+        self.interruption = nil
         self.state = .active
         self.workerTask = Task { [weak self, stream = queue.stream] in
             await self?.consume(stream, store: store, client: client, queue: queue)
@@ -190,17 +199,23 @@ actor TranscriptionRuntime {
         bundleURL: URL,
         settings: Settings
     ) async throws -> Snapshot {
-        guard workerTask == nil, sessionDrainTask == nil else {
+        guard workerTask == nil, sessionDrainTask == nil, !sessionPreparing else {
             throw RuntimeError.sessionAlreadyActive
         }
+        sessionPreparing = true
+        defer { sessionPreparing = false }
 
         let store = try TranscriptSessionStore.reopen(bundleURL: bundleURL)
         let pendingChunks = try await store.pendingChunks()
         // Finish the session with the host and language it was started with, not whatever the
-        // settings say now; `settings` only fills in what older sessions did not record.
+        // settings say now. The recorded host must still pass today's transport rule (a 0.1.0
+        // session may name a LAN host over plain http); otherwise the current host is used.
         let recorded = await store.recordedSettings()
+        let recordedURL = recorded.serverURL.flatMap {
+            WhisperServerClient.serverURL(forHost: $0.absoluteString)
+        }
         let sessionSettings = Settings(
-            serverURL: recorded.serverURL ?? settings.serverURL,
+            serverURL: recordedURL ?? settings.serverURL,
             requestedLanguage: recorded.requestedLanguage,
             startupTimeout: settings.startupTimeout
         )
@@ -224,6 +239,8 @@ actor TranscriptionRuntime {
         self.sessionError = nil
         self.sessionHadFailure = false
         self.sessionFinishing = false
+        self.finishingSince = nil
+        self.interruption = nil
         self.state = .active
         self.workerTask = Task { [weak self, stream = queue.stream] in
             await self?.consume(stream, store: store, client: client, queue: queue)
@@ -246,6 +263,7 @@ actor TranscriptionRuntime {
 
         let markDraining = !sessionHadFailure
         sessionFinishing = true
+        finishingSince = Date()
         if markDraining, state != .reconnecting {
             state = .draining
         }
@@ -471,6 +489,8 @@ actor TranscriptionRuntime {
                 if case .ready = await client.snapshot().state {} else {
                     try await client.start()
                 }
+                // A cancel or quit during the health check must not send one more chunk.
+                guard interruption == nil else { return .interrupted }
                 let inference = try await client.transcribe(chunk)
                 serverState = .ready
                 if state == .reconnecting {
@@ -486,8 +506,10 @@ actor TranscriptionRuntime {
                 if Self.isTransient(error) {
                     let since = failingSince ?? Date()
                     failingSince = since
-                    if sessionFinishing,
-                       Date().timeIntervalSince(since) >= retryPolicy.drainGiveUpAfter {
+                    // The allowance after a stop counts from the stop, not from an outage that
+                    // began while still recording.
+                    if let stoppedAt = finishingSince,
+                       Date().timeIntervalSince(max(since, stoppedAt)) >= retryPolicy.drainGiveUpAfter {
                         return .hostUnreachable("Transcription host unreachable: \(message)")
                     }
                     state = .reconnecting
@@ -514,7 +536,8 @@ actor TranscriptionRuntime {
         case .requestFailed, .startupTimedOut, .unavailableState, .stopped:
             return true
         case .invalidResponse(let status, _):
-            return status >= 500
+            // 408 timeout and 429 too-many-requests clear up on their own like 5xx.
+            return status >= 500 || status == 408 || status == 429
         default:
             return false
         }

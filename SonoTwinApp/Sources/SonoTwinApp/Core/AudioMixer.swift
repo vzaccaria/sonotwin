@@ -63,6 +63,12 @@ final class AudioMixer: @unchecked Sendable {
         self.maxLagSamples = Int(Double(sampleRate) * maxLagSeconds) * channels
     }
 
+    private enum Source { case system, microphone }
+
+    /// The source found stalled (more than `maxLagSamples` behind); kept padded to the other
+    /// until it delivers again.
+    private var stalledSource: Source?
+
     // MARK: - Adding Audio
 
     /// Add system audio samples to the buffer.
@@ -71,6 +77,10 @@ final class AudioMixer: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
 
+        if stalledSource == .system {
+            // Resuming: the gap is already silence up to now, so this audio lines up.
+            stalledSource = nil
+        }
         appendToBuffer(&systemBuffer, from: buffer)
         flushIfReady()
     }
@@ -81,6 +91,9 @@ final class AudioMixer: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
 
+        if stalledSource == .microphone {
+            stalledSource = nil
+        }
         appendToBuffer(&micBuffer, from: buffer)
         flushIfReady()
     }
@@ -146,13 +159,23 @@ final class AudioMixer: @unchecked Sendable {
         micBuffer.removeFirst(samplesToMix)
     }
 
-    /// Fills the source that fell more than `maxLagSamples` behind with silence up to that lag.
+    /// Once one source runs more than `maxLagSamples` ahead, the other has stopped delivering:
+    /// from then until it delivers again, its gap is filled with silence completely, so that
+    /// when it resumes its audio lines up with the present instead of trailing.
     private func padLaggingSource() {
         let difference = systemBuffer.count - micBuffer.count
         if difference > maxLagSamples {
-            micBuffer.append(contentsOf: repeatElement(0, count: difference - maxLagSamples))
+            stalledSource = .microphone
         } else if -difference > maxLagSamples {
-            systemBuffer.append(contentsOf: repeatElement(0, count: -difference - maxLagSamples))
+            stalledSource = .system
+        }
+        switch stalledSource {
+        case .microphone where difference > 0:
+            micBuffer.append(contentsOf: repeatElement(0, count: difference))
+        case .system where difference < 0:
+            systemBuffer.append(contentsOf: repeatElement(0, count: -difference))
+        default:
+            break
         }
     }
 

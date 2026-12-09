@@ -153,18 +153,18 @@ actor WhisperServerClient {
     }
 
     /// Plain HTTP is accepted only where Tailscale (WireGuard) encrypts the traffic or it never
-    /// leaves the machine: Tailscale's 100.64.0.0/10 addresses, `*.ts.net` names, single-label
-    /// MagicDNS names, and loopback. Anything else needs `https`.
+    /// leaves the machine: Tailscale's 100.64.0.0/10 addresses, `*.ts.net` names and loopback.
+    /// Short names are refused: the system resolver may answer them from the LAN instead of
+    /// MagicDNS. Anything else needs `https`.
     static func carriesAudioInsideTunnel(_ host: String) -> Bool {
         let name = host.lowercased()
         if name == "localhost" || name == "127.0.0.1" || name == "::1" || name.hasSuffix(".ts.net") {
             return true
         }
-        let octets = name.split(separator: ".").compactMap { UInt8($0) }
-        if octets.count == 4, name.split(separator: ".").count == 4 {
-            return octets[0] == 100 && (64...127).contains(octets[1])
-        }
-        return !name.contains(".") && !name.contains(":")
+        let labels = name.split(separator: ".", omittingEmptySubsequences: false)
+        let octets = labels.compactMap { UInt8($0) }
+        return labels.count == 4 && octets.count == 4
+            && octets[0] == 100 && (64...127).contains(octets[1])
     }
 
     init(configuration: Configuration, onStateChange: StateHandler? = nil) throws {

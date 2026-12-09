@@ -49,17 +49,56 @@ struct AudioMixerTests {
         #expect(abs(try audioSeconds(in: url, finalizing: writer) - 2.5) < 0.05)
     }
 
-    private func tone(seconds: Double) throws -> AVAudioPCMBuffer {
+    @Test
+    func aResumingSourceLinesUpWithThePresent() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AudioMixerTests-\(UUID().uuidString).wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let writer = try WAVWriter(outputPath: url)
+        let mixer = AudioMixer(writer: writer, maxLagSeconds: 1)
+
+        // 0-1 s both; 1-4 s system only (the headset went away); 4-5 s both again, with the
+        // system silent and the microphone loud, so the returning audio is recognizable.
+        for _ in 0..<10 {
+            mixer.addSystemAudio(try tone(seconds: 0.1, level: 0.1))
+            mixer.addMicAudio(try tone(seconds: 0.1, level: 0.1))
+        }
+        for _ in 0..<30 {
+            mixer.addSystemAudio(try tone(seconds: 0.1, level: 0.1))
+        }
+        for _ in 0..<10 {
+            mixer.addSystemAudio(try tone(seconds: 0.1, level: 0))
+            mixer.addMicAudio(try tone(seconds: 0.1, level: 0.4))
+        }
+        mixer.flush()
+        try writer.finalize()
+
+        // Mixed sample = 0.5 * system + 0.5 * microphone.
+        #expect(abs(try mixedLevel(in: url, atSeconds: 3.5) - 0.05) < 0.005)
+        #expect(abs(try mixedLevel(in: url, atSeconds: 4.5) - 0.2) < 0.005)
+    }
+
+    private func tone(seconds: Double, level: Float = 0.1) throws -> AVAudioPCMBuffer {
         let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
         let frames = AVAudioFrameCount(seconds * 48_000)
         let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
         buffer.frameLength = frames
         for channel in 0..<2 {
             for frame in 0..<Int(frames) {
-                buffer.floatChannelData![channel][frame] = 0.1
+                buffer.floatChannelData![channel][frame] = level
             }
         }
         return buffer
+    }
+
+    /// Left-channel sample of the WAV at `seconds`, as a fraction of full scale.
+    private func mixedLevel(in url: URL, atSeconds seconds: Double) throws -> Double {
+        let data = try Data(contentsOf: url)
+        let offset = 44 + Int(seconds * 48_000) * 4
+        let sample = data[offset..<offset + 2].withUnsafeBytes {
+            Int16(littleEndian: $0.loadUnaligned(as: Int16.self))
+        }
+        return Double(sample) / Double(Int16.max)
     }
 
     /// Seconds of 48 kHz stereo PCM16 written so far, from the file size (header is 44 bytes).

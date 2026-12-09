@@ -9,7 +9,8 @@ protocol RecordingEngineProtocol: Actor {
         microphoneDeviceID: String?,
         transcriptionPipelines: SourceTranscriptionPipelines?
     ) async throws -> String?
-    func stopRecording() async
+    /// Returns why the WAV is incomplete, or nil when it was written in full.
+    func stopRecording() async -> String?
 }
 
 extension RecordingEngine: RecordingEngineProtocol {}
@@ -234,7 +235,9 @@ final class RecordingState {
             throw NSError(domain: "RecordingState", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "Recording engine not initialized"])
         }
-        guard !transcriptionEnabled || transcriptionDisplayState != .draining else {
+        // Between recordings, a session still active, lagging, reconnecting or draining is the
+        // previous one finishing.
+        guard !transcriptionEnabled || !canCancelTranscription else {
             throw TranscriptionConfigurationError.sessionDraining
         }
 
@@ -243,6 +246,7 @@ final class RecordingState {
         self.outputPath = path
 
         var transcriptionPipelines: SourceTranscriptionPipelines?
+        var newBundleURL: URL?
         if transcriptionEnabled, let runtime = transcriptionRuntime {
             do {
                 transcriptionConfigurationError = nil
@@ -255,21 +259,7 @@ final class RecordingState {
                     settings: try transcriptionSettings()
                 )
                 sessionTranscriptionActive = true
-                let snapshot = await runtime.snapshot()
-                if let bundleURL = snapshot.bundleURL {
-                    // Only one session is resumed at launch. An unfinished one it replaces is
-                    // abandoned, so its chunks do not stay on disk unused.
-                    if let previous = userDefaults.string(forKey: Self.activeTranscriptionBundlePathKey),
-                       previous != bundleURL.path {
-                        try? await TranscriptSessionStore.abandonUnfinished(
-                            bundleURL: URL(fileURLWithPath: previous)
-                        )
-                    }
-                    userDefaults.set(
-                        bundleURL.path,
-                        forKey: Self.activeTranscriptionBundlePathKey
-                    )
-                }
+                newBundleURL = await runtime.snapshot().bundleURL
             } catch let error as TranscriptionRuntime.RuntimeError
                 where error == .sessionAlreadyActive {
                 transcriptionConfigurationError =
@@ -291,12 +281,31 @@ final class RecordingState {
                 transcriptionPipelines: transcriptionPipelines
             )
         } catch {
+            // Nothing was recorded: drop the new session entirely and leave the previous
+            // unfinished one, if any, resumable.
             if let transcriptionPipelines {
                 try? await transcriptionPipelines.finish()
-                await transcriptionRuntime?.finishSession()
+                if let transcriptionRuntime {
+                    updateTranscriptionStatus(await transcriptionRuntime.cancelSession())
+                }
                 sessionTranscriptionActive = false
+                if let newBundleURL {
+                    try? FileManager.default.removeItem(at: newBundleURL)
+                }
             }
             throw error
+        }
+
+        if let newBundleURL {
+            // Only one session is resumed at launch. An unfinished one the new session replaces
+            // is abandoned, so its chunks do not stay on disk unused.
+            if let previous = userDefaults.string(forKey: Self.activeTranscriptionBundlePathKey),
+               previous != newBundleURL.path {
+                try? await TranscriptSessionStore.abandonUnfinished(
+                    bundleURL: URL(fileURLWithPath: previous)
+                )
+            }
+            userDefaults.set(newBundleURL.path, forKey: Self.activeTranscriptionBundlePathKey)
         }
 
         isRecording = true
@@ -325,7 +334,9 @@ final class RecordingState {
         elapsedTimer?.invalidate()
         elapsedTimer = nil
 
-        await recordingEngine?.stopRecording()
+        if let failure = await recordingEngine?.stopRecording() {
+            recordingError = recordingError ?? failure
+        }
 
         // The archival WAV is complete at this point. Publish that fact before
         // starting the potentially long transcript drain.
@@ -374,7 +385,7 @@ final class RecordingState {
         !isRecording
             && !isStarting
             && !isStopping
-            && (!transcriptionEnabled || transcriptionDisplayState != .draining)
+            && (!transcriptionEnabled || !canCancelTranscription)
     }
 
     var transcriptionError: String? {
